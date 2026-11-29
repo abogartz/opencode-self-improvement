@@ -1,5 +1,7 @@
 import type { SessionUsage } from "../../host/observations.ts";
-import type { OmpContext } from "./context.ts";
+interface HistoryContext {
+  sessionManager: { getSessionId(): string; getEntries?(): readonly unknown[] };
+}
 
 function fields(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object"
@@ -11,8 +13,9 @@ const count = (value: unknown): value is number =>
 
 /** Finalized assistant history only; streaming and auxiliary model calls are excluded. */
 export function sessionUsage(
-  ctx: OmpContext,
+  ctx: HistoryContext,
   sessionID: string,
+  reasoningField = "reasoningTokens",
 ): SessionUsage | undefined {
   try {
     const entries = ctx.sessionManager.getEntries?.();
@@ -36,9 +39,16 @@ export function sessionUsage(
         !count(u.output)
       )
         continue;
+      // Pi persists an empty assistant on a pre-request abort. It carries no
+      // usage and must not erase the reasoning split of earlier real receipts.
       if (
-        u.reasoningTokens !== undefined &&
-        (!count(u.reasoningTokens) || u.reasoningTokens > u.output)
+        (message.stopReason === "aborted" || message.stopReason === "error") &&
+        u.input + u.cacheRead + u.cacheWrite + u.output === 0
+      )
+        continue;
+      if (
+        u[reasoningField] !== undefined &&
+        (!count(u[reasoningField]) || u[reasoningField] > u.output)
       )
         continue;
       receipts++;
@@ -46,8 +56,8 @@ export function sessionUsage(
       read += u.cacheRead;
       write += u.cacheWrite;
       output += u.output;
-      if (u.reasoningTokens === undefined) split = false;
-      else reasoning += u.reasoningTokens as number;
+      if (u[reasoningField] === undefined) split = false;
+      else reasoning += u[reasoningField] as number;
     }
     if (!receipts || ![input, read, write, output, reasoning].every(count))
       return;

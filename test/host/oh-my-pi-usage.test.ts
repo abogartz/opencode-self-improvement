@@ -158,3 +158,39 @@ test("shutdown snapshots completed usage and ignores late notifications", async 
   await d.emit("agent_end");
   expect((await stats())?.usage?.input).toBe(100);
 });
+
+for (const stopReason of ["aborted", "error"])
+  for (const position of ["before", "after"])
+    test(`empty ${stopReason} receipt ${position} real usage preserves the oh-my-pi reasoning split`, async () => {
+      const empty = {
+        type: "message",
+        message: {
+          role: "assistant",
+          stopReason,
+          usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+        },
+      };
+      const d = await driver([empty]);
+      try {
+        await d.emit("agent_end");
+        expect((await stats())?.usage ?? null).toBeNull();
+        expect(
+          readEvidenceLog().filter((row) => row.ev === "session_usage"),
+        ).toHaveLength(0);
+        const real = entry("real", 100, 10);
+        if (position === "before") d.entries.push(real);
+        else d.entries.unshift(real);
+        await d.emit("agent_end");
+        expect((await stats())?.usage).toMatchObject({
+          sessions: 1,
+          input: 100,
+          read: 20,
+          write: 5,
+          output: 20,
+          reasoning: 10,
+        });
+        expect(await d.report()).toInclude("output 20 / reasoning 10");
+      } finally {
+        await d.close();
+      }
+    });
