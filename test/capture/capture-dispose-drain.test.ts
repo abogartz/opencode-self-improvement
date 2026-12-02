@@ -525,6 +525,17 @@ test("dispose of an idle instance completes when the store root is not a directo
   const configured = process.env.OPENCODE_MEMORY_DIR;
   const fileRoot = join(root, "not-a-directory");
   writeFileSync(fileRoot, "a file where a store root belongs");
+  // The refusal class belongs to the operating system, not to this plugin:
+  // making a directory where a regular file stands is ENOTDIR on macOS and
+  // Linux and EPERM on Windows. Ask this host what it does, rather than
+  // asserting a name from whichever kernel the change was written on.
+  let osCode = "";
+  try {
+    mkdirSync(join(fileRoot, "evidence"));
+  } catch (err) {
+    osCode = String((err as { code?: string }).code ?? "");
+  }
+  expect(osCode.length > 0).toBe(true);
   const warnings: string[] = [];
   const warn = spyOn(console, "warn").mockImplementation(
     (...args: unknown[]) => {
@@ -545,7 +556,7 @@ test("dispose of an idle instance completes when the store root is not a directo
     warnings.some(
       (line) =>
         line.includes("auto-capture dispose heartbeat failed") &&
-        line.includes("ENOTDIR"),
+        line.includes(osCode),
     ),
   ).toBe(true);
 });
