@@ -1258,7 +1258,10 @@ export function configureAutoCapture(
             // so the never-throw bound belongs around the whole heartbeat, not
             // around the write inside it. Disposal of a misconfigured runtime
             // completes; the console line is the trace that the heartbeat
-            // itself did not land, and it carries the refusal verbatim.
+            // itself did not land. It names the refusal up to the mirrored
+            // error bound every reported message shares, so a long configured
+            // value loses its tail there — the refusal class and the value's
+            // opening always survive, the trailing fix instruction may not.
             console.warn(
               `[opencode-self-improvement] auto-capture dispose heartbeat failed (ignored): ${safeErrorMessage(err)}`,
             );

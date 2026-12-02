@@ -16,6 +16,7 @@ import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
+import { safeErrorMessage } from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
@@ -476,4 +477,40 @@ test("dispose of an idle instance completes when the store root becomes refused"
         line.includes("must be an absolute path"),
     ),
   ).toBe(true);
+});
+
+test("dispose names a long refused store root within the mirrored error bound", async () => {
+  const loaded = await loadPlugin(root, {
+    autoCapture: true,
+    captureModel: "fake/model",
+  });
+  plugin = loaded;
+  const configured = process.env.OPENCODE_MEMORY_DIR;
+  const warnings: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation(
+    (...args: unknown[]) => {
+      warnings.push(args.join(" "));
+    },
+  );
+  const prefix =
+    "[opencode-self-improvement] auto-capture dispose heartbeat failed (ignored): ";
+  // The bound read from the function that applies it, so this test cannot
+  // drift from the report path it is describing.
+  const cap = safeErrorMessage(new Error("x".repeat(1000))).length;
+  try {
+    process.env.OPENCODE_MEMORY_DIR = `oops/${"relative".repeat(40)}`;
+    await loaded.cleanup();
+    plugin = undefined;
+  } finally {
+    warn.mockRestore();
+    process.env.OPENCODE_MEMORY_DIR = configured;
+  }
+  const line = warnings.find((candidate) => candidate.startsWith(prefix)) ?? "";
+  // Both halves of the claim on the surface that carries it: the refusal class
+  // is named whatever the configured value's length, and the line stays inside
+  // the mirrored bound rather than growing with the value.
+  expect(line.startsWith(prefix)).toBe(true);
+  expect(line.includes("must be an absolute path")).toBe(true);
+  expect(line.length).toBeLessThanOrEqual(prefix.length + cap);
+  expect(cap).toBeLessThan(1000);
 });
