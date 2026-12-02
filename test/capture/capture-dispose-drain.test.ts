@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -513,4 +514,38 @@ test("dispose names a long refused store root within the mirrored error bound", 
   expect(line.includes("must be an absolute path")).toBe(true);
   expect(line.length).toBeLessThanOrEqual(prefix.length + cap);
   expect(cap).toBeLessThan(1000);
+});
+
+test("dispose of an idle instance completes when the store root is not a directory", async () => {
+  const loaded = await loadPlugin(root, {
+    autoCapture: true,
+    captureModel: "fake/model",
+  });
+  plugin = loaded;
+  const configured = process.env.OPENCODE_MEMORY_DIR;
+  const fileRoot = join(root, "not-a-directory");
+  writeFileSync(fileRoot, "a file where a store root belongs");
+  const warnings: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation(
+    (...args: unknown[]) => {
+      warnings.push(args.join(" "));
+    },
+  );
+  try {
+    // Root resolution fails here for a reason no path guard wrote, so a bound
+    // that names one refusal class would re-throw disposal on this one.
+    process.env.OPENCODE_MEMORY_DIR = fileRoot;
+    await loaded.cleanup();
+    plugin = undefined;
+  } finally {
+    warn.mockRestore();
+    process.env.OPENCODE_MEMORY_DIR = configured;
+  }
+  expect(
+    warnings.some(
+      (line) =>
+        line.includes("auto-capture dispose heartbeat failed") &&
+        line.includes("ENOTDIR"),
+    ),
+  ).toBe(true);
 });
