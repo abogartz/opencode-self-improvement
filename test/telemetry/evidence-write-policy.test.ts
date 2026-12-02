@@ -446,12 +446,18 @@ test("the drop receipt keeps the fix instruction for a long refused value", () =
   }
 });
 
-// Two spellings of one directory are two keys by design, so the split is
-// visible here rather than inferred: the same evidence directory, two buckets,
-// and a refused value's losses never reported against a working store.
+// Two spellings of one path are two keys by design, and the split is shown on
+// writes rather than inferred from the key function. The roots here are absolute
+// so nothing is refused by the guard: they name a path under a regular file, so
+// every write fails identically whichever spelling made it, and the count
+// recorded under one spelling is simply absent under the other.
 test("re-spelling the store root starts a new drop bucket and does not move the old one", () => {
   const scratch = mkdtempSync(join(tmpdir(), "osi-evwrite-spell-"));
   const store = join(scratch, "store");
+  mkdirSync(store);
+  const fileRoot = join(scratch, "not-a-directory");
+  writeFileSync(fileRoot, "a file where a store root belongs");
+  const blocked = join(fileRoot, "sub");
   const previousDir = process.env.OPENCODE_MEMORY_DIR;
   try {
     process.env.OPENCODE_MEMORY_DIR = store;
@@ -460,15 +466,20 @@ test("re-spelling the store root starts a new drop bucket and does not move the 
     expect(evidenceDir()).toBe(firstEvidence);
     expect(memoryRootKey()).not.toBe(store);
 
-    const lostKey = "refused-relative-spelling-probe";
-    process.env.OPENCODE_MEMORY_DIR = lostKey;
+    process.env.OPENCODE_MEMORY_DIR = blocked;
     expect(() => recordSyncBestEffort("auto_capture_start", {})).not.toThrow();
     expect(droppedEvidenceWrites()?.dropped).toBe(1);
 
-    process.env.OPENCODE_MEMORY_DIR = store;
+    // Same path, respelled: the loss stays where it was met.
+    process.env.OPENCODE_MEMORY_DIR = `${blocked}/.`;
     expect(droppedEvidenceWrites()).toBeNull();
-    process.env.OPENCODE_MEMORY_DIR = `${store}/.`;
-    expect(droppedEvidenceWrites()).toBeNull();
+
+    // And a refused value's losses never report against another root's bucket.
+    process.env.OPENCODE_MEMORY_DIR = "refused-relative-spelling-probe";
+    expect(() => recordSyncBestEffort("auto_capture_start", {})).not.toThrow();
+    expect(droppedEvidenceWrites()?.dropped).toBe(1);
+    process.env.OPENCODE_MEMORY_DIR = blocked;
+    expect(droppedEvidenceWrites()?.dropped).toBe(1);
   } finally {
     process.env.OPENCODE_MEMORY_DIR = previousDir;
     removeStore(scratch);
