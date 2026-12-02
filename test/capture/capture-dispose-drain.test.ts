@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { type Fields, parseLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
+import { evidenceDir } from "../../src/core/config/paths.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -525,38 +526,47 @@ test("dispose of an idle instance completes when the store root is not a directo
   const configured = process.env.OPENCODE_MEMORY_DIR;
   const fileRoot = join(root, "not-a-directory");
   writeFileSync(fileRoot, "a file where a store root belongs");
-  // The refusal class belongs to the operating system, not to this plugin:
-  // making a directory where a regular file stands is ENOTDIR on macOS and
-  // Linux and EPERM on Windows. Ask this host what it does, rather than
-  // asserting a name from whichever kernel the change was written on.
-  let osCode = "";
-  try {
-    mkdirSync(join(fileRoot, "evidence"));
-  } catch (err) {
-    osCode = String((err as { code?: string }).code ?? "");
-  }
-  expect(osCode.length > 0).toBe(true);
   const warnings: string[] = [];
   const warn = spyOn(console, "warn").mockImplementation(
     (...args: unknown[]) => {
       warnings.push(args.join(" "));
     },
   );
+  // Ask the gate what this host does instead of remembering an answer. The
+  // heartbeat's own condition is `existsSync(evidenceDir())`, so this call is
+  // the same one disposal makes: where it refuses, the wrapped heartbeat owes a
+  // trace naming the code it met; where it does not — a win32 host tightens no
+  // directory, so resolution succeeds and the gate simply reads false — the
+  // heartbeat is legitimately skipped and must not be invented. Either way the
+  // invariant under test holds: cleanup completes, and no store is created
+  // under a root that cannot hold one.
+  process.env.OPENCODE_MEMORY_DIR = fileRoot;
+  let refusedHere = true;
+  let refusalCode = "";
   try {
-    // Root resolution fails here for a reason no path guard wrote, so a bound
-    // that names one refusal class would re-throw disposal on this one.
-    process.env.OPENCODE_MEMORY_DIR = fileRoot;
+    evidenceDir();
+    refusedHere = false;
+  } catch (err) {
+    refusalCode = String((err as NodeJS.ErrnoException).code ?? "");
+  }
+  try {
     await loaded.cleanup();
     plugin = undefined;
   } finally {
     warn.mockRestore();
     process.env.OPENCODE_MEMORY_DIR = configured;
   }
-  expect(
-    warnings.some(
-      (line) =>
-        line.includes("auto-capture dispose heartbeat failed") &&
-        line.includes(osCode),
+  const traced = warnings.filter((line) =>
+    line.startsWith(
+      "[opencode-self-improvement] auto-capture dispose heartbeat failed",
     ),
-  ).toBe(true);
+  );
+  if (refusedHere) {
+    expect(refusalCode.length > 0).toBe(true);
+    expect(traced.length).toBe(1);
+    expect(traced[0]).toContain(refusalCode);
+  } else {
+    expect(traced.length).toBe(0);
+  }
+  expect(existsSync(join(fileRoot, "evidence"))).toBe(false);
 });
