@@ -62,7 +62,14 @@ export async function installPiMemory(pi: PiAPI, config: PiMemoryConfig) {
     pending.add(work);
     work.then(
       () => pending.delete(work),
-      () => pending.delete(work),
+      (error) => {
+        pending.delete(work);
+        // The host still owns this rejection through the returned promise;
+        // core only learns that it happened. Teardown is never the cause
+        // here, so nothing is suppressed the way OpenCode suppresses its
+        // own aborted subscription.
+        handlers!.error(error);
+      },
     );
     return work;
   }
