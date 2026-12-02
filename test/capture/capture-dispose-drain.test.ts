@@ -1,5 +1,5 @@
 // Disposal awaits admitted work; request deadlines protect against hung hosts.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -444,4 +444,36 @@ test("cleanup awaits a slow unanswered capture beyond both former teardown bound
   const mark = evidenceBytes();
   await sleep(50);
   expect(appendedSince(mark)).toBe("");
+});
+
+test("dispose of an idle instance completes when the store root becomes refused", async () => {
+  const loaded = await loadPlugin(root, {
+    autoCapture: true,
+    captureModel: "fake/model",
+  });
+  plugin = loaded;
+  const configured = process.env.OPENCODE_MEMORY_DIR;
+  const warnings: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation(
+    (...args: unknown[]) => {
+      warnings.push(args.join(" "));
+    },
+  );
+  try {
+    // The heartbeat's existence check resolves the store root, so a root
+    // refused at dispose time must not turn cleanup into a rejection.
+    process.env.OPENCODE_MEMORY_DIR = "oops";
+    await loaded.cleanup();
+    plugin = undefined;
+  } finally {
+    warn.mockRestore();
+    process.env.OPENCODE_MEMORY_DIR = configured;
+  }
+  expect(
+    warnings.some(
+      (line) =>
+        line.includes("auto-capture dispose heartbeat failed") &&
+        line.includes("must be an absolute path"),
+    ),
+  ).toBe(true);
 });
