@@ -144,3 +144,249 @@ describe("documentation links", () => {
     }
   });
 });
+
+// ---- decision-record status contract ---------------------------------------
+//
+// `docs/adr/README.md` promises a reader can tell an accepted decision from a
+// retired one without opening the file, so the index row and the file's own
+// `Status:` line are one fact stated twice. When the copies disagree, a
+// retired decision silently returns to the corpus as live policy — and no
+// identifier check can see that, because a superseded file legitimately names
+// code that no longer exists below its header. So the status word and the
+// supersession links are compared between the two copies first, and the
+// identifier claims are resolved only in the sections that still speak in the
+// present tense: everything inside an accepted record, and inside a superseded
+// one only the header region above the first heading, which is where a
+// retired record states what replaced it.
+
+const ADR_DIR = "docs/adr/";
+const ADR_INDEX = "docs/adr/README.md";
+const ADR_FILES = FILES.filter((f) => /^docs\/adr\/\d{4}-[^/]+\.md$/.test(f));
+
+const STATUS_WORDS = [
+  "accepted",
+  "superseded",
+  "deprecated",
+  "rejected",
+  "proposed",
+] as const;
+type StatusWord = (typeof STATUS_WORDS)[number];
+
+/** A record's header region: the text above its first `## ` heading. */
+function headerRegion(text: string): string {
+  const first = text.search(/^## /m);
+  return first < 0 ? text : text.slice(0, first);
+}
+
+function parseStatusLine(text: string): StatusWord | undefined {
+  const line = headerRegion(text)
+    .split("\n")
+    .find((l) => /^status:/i.test(l));
+  if (!line) return undefined;
+  const word = line
+    .slice(line.indexOf(":") + 1)
+    .trim()
+    .toLowerCase();
+  return STATUS_WORDS.find((w) => word.startsWith(w));
+}
+
+function statusLineOf(file: string): number {
+  return (
+    headerRegion(readFileSync(join(ROOT, file), "utf8"))
+      .split("\n")
+      .findIndex((l) => /^status:/i.test(l)) + 1
+  );
+}
+
+type IndexRow = {
+  id: string;
+  line: number;
+  statusCell: string;
+  supersedesCell: string;
+  supersededByCell: string;
+};
+
+/** The index table as cells; the id is the row's first cell. */
+function indexRows(): IndexRow[] {
+  const rows: IndexRow[] = [];
+  readFileSync(join(ROOT, ADR_INDEX), "utf8")
+    .split("\n")
+    .forEach((raw, i) => {
+      const m = raw.match(/^\|\s*(\d{4})\s*\|/);
+      if (!m) return;
+      const cells = raw.split("|").map((c) => c.trim());
+      rows.push({
+        id: m[1],
+        line: i + 1,
+        statusCell: cells[3] ?? "",
+        supersedesCell: cells[4] ?? "",
+        supersededByCell: cells[5] ?? "",
+      });
+    });
+  return rows;
+}
+
+/** The tree a document may cite as live code: sources, tests, benches. */
+function codeCorpus(): string {
+  const parts: string[] = [];
+  const walk = (dir: string): void => {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, entry.name);
+      if (entry.isDirectory()) walk(p);
+      else if (/\.(ts|tsx|json)$/.test(entry.name))
+        parts.push(readFileSync(p, "utf8"));
+    }
+  };
+  for (const dir of ["src", "test", "bench", "scripts", "integration", "e2e"])
+    walk(join(ROOT, dir));
+  return parts.join("\n");
+}
+
+const CODE_CORPUS = codeCorpus();
+
+// Underscore is what makes the all-caps shape decidable: no English word
+// carries one, so a span in this shape is always a claim about a constant.
+// camelCase catches the named-function claim. Lower-case snake spans (event
+// names) and dotted spans (host APIs) are deliberately out of scope: a dotted
+// name may belong to the host, and both shapes also occur as prose examples.
+const CODE_TOKEN =
+  /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|^[a-z][a-z0-9]*[A-Z][A-Za-z0-9]*$/;
+
+// Constants of another package, cited as facts about that host rather than as
+// code in this tree. Every entry must name whose constant it is.
+const FOREIGN_CODE_TOKENS = new Set(["MIN_BUN_VERSION"]);
+
+const PATH_CITATION =
+  /\b(?:src|test|bench|scripts|integration|e2e|bin|docs)\/[\w./{},-]*\.(?:tsx|ts|jsonl|json|md)\b/g;
+
+/** Expands `{a,b}` directory entries so a braced citation checks each child. */
+function expandBraces(path: string): string[] {
+  const out = [path];
+  for (let guard = 0; guard < 8; guard++) {
+    const m = out[0]?.match(/\{([^{}]*)\}/);
+    if (!m) break;
+    const next: string[] = [];
+    for (const candidate of out)
+      for (const alt of (candidate.match(/\{([^{}]*)\}/)?.[1] ?? "").split(","))
+        next.push(candidate.replace(/\{([^{}]*)\}/, alt));
+    out.length = 0;
+    out.push(...next);
+  }
+  return out;
+}
+
+describe("decision-record claims", () => {
+  test("the guard sees the corpus it claims to guard", () => {
+    // Floors, so a rotting regex cannot shrink any check below to nothing
+    // and still report green. Counts only grow with the corpus.
+    expect(ADR_FILES.length).toBeGreaterThanOrEqual(10);
+    expect(indexRows().length).toBeGreaterThanOrEqual(10);
+  });
+
+  test("every record has exactly one index row and a status the header can carry", () => {
+    const rows = indexRows();
+    const problems: string[] = [];
+    for (const file of ADR_FILES) {
+      const id = file.slice(ADR_DIR.length, ADR_DIR.length + 4);
+      if (rows.filter((r) => r.id === id).length !== 1)
+        problems.push(`${file} does not have exactly one row in ${ADR_INDEX}`);
+      if (!parseStatusLine(readFileSync(join(ROOT, file), "utf8")))
+        problems.push(
+          `${file} carries no parseable Status: word above its first heading`,
+        );
+    }
+    const ids = new Set(
+      ADR_FILES.map((f) => f.slice(ADR_DIR.length).slice(0, 4)),
+    );
+    for (const r of rows)
+      if (!ids.has(r.id))
+        problems.push(`${ADR_INDEX}:${r.line} indexes ${r.id}, no such record`);
+    expect(problems).toEqual([]);
+  });
+
+  test("the index restates each file's status without changing it", () => {
+    const problems: string[] = [];
+    for (const file of ADR_FILES) {
+      const id = file.slice(ADR_DIR.length, ADR_DIR.length + 4);
+      const row = indexRows().find((r) => r.id === id);
+      if (!row) continue; // named by the completeness check above
+      const text = readFileSync(join(ROOT, file), "utf8");
+      const header = headerRegion(text);
+      const word = parseStatusLine(text);
+      const indexed = STATUS_WORDS.find((w) =>
+        row.statusCell.toLowerCase().startsWith(w),
+      );
+      if (word !== indexed)
+        problems.push(
+          `${file}:${statusLineOf(file)} says "${word}", but ${ADR_INDEX}:${row.line} restates it as "${indexed}"`,
+        );
+      if (word === "superseded") {
+        const adrTarget = header.match(
+          /superseded\s+by\s+\[ADR\s*(\d{4})\]/i,
+        )?.[1];
+        if (adrTarget && !row.supersededByCell.includes(adrTarget))
+          problems.push(
+            `${file}:${statusLineOf(file)} retires itself in favor of ${adrTarget}, but ${ADR_INDEX}:${row.line} points elsewhere`,
+          );
+        if (
+          !adrTarget &&
+          (row.supersededByCell === "" || row.supersededByCell === "—")
+        )
+          problems.push(
+            `${file}:${statusLineOf(file)} is superseded, but ${ADR_INDEX}:${row.line} names no replacement in its "Superseded by" cell`,
+          );
+      }
+      const supersedes = header.match(/supersedes\s+\[ADR\s*(\d{4})\]/i)?.[1];
+      if (supersedes && !row.supersedesCell.includes(supersedes))
+        problems.push(
+          `${file}:${statusLineOf(file)} supersedes ${supersedes}, but ${ADR_INDEX}:${row.line} does not record it`,
+        );
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("present-tense identifier and path claims resolve in this checkout", () => {
+    const problems: string[] = [];
+    let tokenClaims = 0;
+    let pathClaims = 0;
+    for (const file of ADR_FILES) {
+      const full = readFileSync(join(ROOT, file), "utf8");
+      const live =
+        parseStatusLine(full) === "superseded" ? headerRegion(full) : full;
+      for (const m of live.matchAll(/`([^`\n]+)`/g)) {
+        const span = m[1].replace(/\(\)$/, "");
+        if (CODE_TOKEN.test(span) && !FOREIGN_CODE_TOKENS.has(span)) {
+          tokenClaims++;
+          if (!CODE_CORPUS.includes(span))
+            problems.push(
+              `${file} cites \`${span}\`, found nowhere in this tree`,
+            );
+        }
+        // Shorthand citations: `dir/name.ts` relative to the repository root
+        // or to src/, as decision records abbreviate module paths.
+        if (/^[\w-]+(?:\/[\w-]+)+\.(?:tsx|ts|json)$/.test(span)) {
+          pathClaims++;
+          if (
+            !existsSync(join(ROOT, span)) &&
+            !existsSync(join(ROOT, "src", span))
+          )
+            problems.push(`${file} cites \`${span}\`, which resolves nowhere`);
+        }
+      }
+      for (const m of live.matchAll(PATH_CITATION)) {
+        pathClaims++;
+        for (const candidate of expandBraces(m[0]))
+          if (!existsSync(join(ROOT, candidate)))
+            problems.push(
+              `${file} cites ${m[0]}, which is not in this checkout`,
+            );
+      }
+    }
+    // Anti-vacuity floors for the two extractors; measured counts today are
+    // comfortably above both, and they only grow as records are added.
+    expect(tokenClaims).toBeGreaterThanOrEqual(10);
+    expect(pathClaims).toBeGreaterThanOrEqual(15);
+    expect(problems).toEqual([]);
+  });
+});
