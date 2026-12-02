@@ -14,6 +14,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot, memoryRootKey } from "../../src/core/config/paths.ts";
+import { safeErrorMessage } from "../../src/telemetry/record.ts";
 import { setPrivateWriteForTests } from "../../src/core/runtime/fs.ts";
 import {
   appendLog,
@@ -267,7 +268,7 @@ describe("a relative store root is refused at resolve time", () => {
     expect(memoryRoot({ readOnly: true })).toBe(expected);
   });
 
-  test("the refusal text is exact and fits the mirror caps", () => {
+  test("the refusal text is exact and its instruction survives a capped mirror", () => {
     process.env.OPENCODE_MEMORY_DIR = "undefined";
     let message = "";
     try {
@@ -276,14 +277,32 @@ describe("a relative store root is refused at resolve time", () => {
       message = String((err as Error).message);
     }
     expect(message).toBe(
-      'OPENCODE_MEMORY_DIR must be an absolute path; got relative value "undefined". ' +
-        "A relative store root resolves against the process working directory and can create store files inside a checkout.",
+      'OPENCODE_MEMORY_DIR must be an absolute path: a relative store root resolves against the process working directory and can create store files inside a checkout. Refused value: "undefined"',
     );
-    // The drop receipt caps mirrored errors at 200 characters and the panel
-    // slices at 160: the whole text must fit the first, the operative clause
-    // the second, so the refusal keeps its fix instruction on every surface.
-    expect(message.length).toBeLessThanOrEqual(200);
+    // The status panel slices at 160: the operative clause has to sit inside
+    // that slice, which it does because the fixed text leads the message.
     expect(message.slice(0, 160)).toContain("must be an absolute path");
+    // The drop receipt mirrors at a shared cap, and the configured value is
+    // whatever length the mistake happens to be. The instruction is fixed text
+    // ahead of the value, so it reaches every mirror; only the tail of a name
+    // the reader already holds is ever lost.
+    for (const length of [1, 64, 300, 2000]) {
+      const previous: string | undefined = process.env.OPENCODE_MEMORY_DIR;
+      process.env.OPENCODE_MEMORY_DIR = "y".repeat(length);
+      let refusal = "";
+      try {
+        memoryRoot({ readOnly: true });
+      } catch (err) {
+        refusal = String((err as Error).message);
+      } finally {
+        process.env.OPENCODE_MEMORY_DIR = previous;
+      }
+      const mirrored = safeErrorMessage(new Error(refusal));
+      expect(mirrored).toContain(
+        "OPENCODE_MEMORY_DIR must be an absolute path",
+      );
+      expect(mirrored).toContain("can create store files inside a checkout.");
+    }
   });
 
   test("the refusal applies to a readOnly resolve as well", () => {
