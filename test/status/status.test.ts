@@ -914,6 +914,80 @@ describe("captureHealth cut-pass reporting", () => {
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
   });
 
+  test.each([
+    ["auto_capture_refused", "request_timeout", 1],
+    ["auto_capture_finish", "completed", 0],
+  ])(
+    "%s closes a started pass without a lag receipt",
+    (ev, reason, refused) => {
+      const h = captureHealth(
+        [
+          heartbeat,
+          start(3_700, "ses_b"),
+          formatLine({ ev, ts: at(3_500), session: "ses_b", reason }),
+        ],
+        30,
+        nowMs,
+      );
+      expect(h.cutPasses).toBeUndefined();
+      expect(captureLines(h)).toEqual([
+        `  auto-capture: on, last outcome ${reason}, 0 rows, ${refused} refused`,
+      ]);
+    },
+  );
+
+  test("an arrival without a start does not add to the cut count", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(20 * 86_400, "ses_a"),
+        start(3_700, "ses_b"),
+        lag(3_630, "ses_b"),
+        formatLine({
+          ev: "auto_capture_seen",
+          ts: at(600),
+          sid: "ses_c",
+          discard: "none",
+        }),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.arrivedWithoutStart).toBe(true);
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  test.each([
+    [
+      "exactly at the cutoff",
+      30 * 86_400,
+      1,
+      " — 1 cut pass in the window (started, no completion)",
+    ],
+    ["one millisecond before the cutoff", 30 * 86_400 + 0.001, undefined, ""],
+  ])(
+    "a start %s follows the inclusive window",
+    (_label, age, count, suffix) => {
+      const h = captureHealth(
+        [
+          heartbeat,
+          start(age, "ses_a"),
+          start(3_700, "ses_b"),
+          lag(3_630, "ses_b"),
+        ],
+        30,
+        nowMs,
+      );
+      expect(h.cutPasses).toBe(count);
+      expect(captureLines(h)).toEqual([
+        `  auto-capture: on, last fired 1h ago, 0 rows, 0 refused${suffix}`,
+      ]);
+    },
+  );
+
   // P1: the ticket's scenario — a cut at −20d behind a healthy hour must
   // still be named on the alive line.
   test("a completed pass does not mask an earlier cut (last-fired branch)", () => {
