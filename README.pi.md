@@ -5,147 +5,65 @@ automatic turn-end and compaction capture, `/repo-init`, `/memory-report` and
 `/memory`, and combined/per-harness statistics. It uses the same memory engine
 and store as OpenCode and oh-my-pi.
 
-Development baseline: **upstream Pi 1.7.0**
-(`@earendil-works/pi-coding-agent`, from `earendil-works/pi`); the adapter's
-integration suite runs under Bun 1.4.4 and under Node.
-The older `@mariozechner/pi-coding-agent` package and earlier Pi releases have
-not been validated. Published since 0.40.0; the npm package and this checkout
-install the same way.
-
-## Requirements
-
-The adapter runs in Pi's own Node runtime — plain `pi`, no Bun anywhere. Pi
-1.7.0 declares `engines.node >=22.19.0`, and the memory store locks through
-`node:sqlite`, which that floor provides. (Bun is the development and test
-runtime of this repository; users never need it.)
-
 ## Install
 
-From a published package:
+Pi 1.7.0 (`@earendil-works/pi-coding-agent`) runs on its own Node runtime —
+plain `pi`, no Bun required. Pi 1.7.0's floor is Node 22.19.0, which provides
+the `node:sqlite` store lock the engine uses. Bun is the development and test
+runtime of this repository; users never need it. Tested against upstream Pi
+1.7.0; published since 0.40.0. The older `@mariozechner/pi-coding-agent` package
+and earlier releases are untested.
 
 ```sh
 pi install npm:opencode-self-improvement
 ```
 
-From this checkout:
+Restart Pi after installing or updating.
 
-```sh
-npm install --omit=dev   # or `bun install`; runtime deps must resolve in place
-pi install .
-pi list
-pi
-```
-
-Pi links a local directory, so retain it. The package's `pi.extensions`
-manifest selects the Pi adapter; its `omp.extensions` manifest separately
-selects oh-my-pi. OpenCode keeps the default package entry point. Restart Pi
-after installing or updating.
-
-For a packed copy: run `npm pack` (or `bun pm pack`) in this checkout, create
-an installation directory with a private `package.json`, run
-`npm install --ignore-scripts /absolute/path/memory.tgz` there, then
-`pi install /absolute/path/to/installation/node_modules/opencode-self-improvement`.
-Keep that installation directory. Host SDKs are development dependencies and
-are not shipped as runtime dependencies of the plugin.
-
-## Share memories and configure capture
+## Share and configure
 
 Set `OPENCODE_MEMORY_DIR` to the same absolute directory for Pi, oh-my-pi and
 OpenCode. Launch them in the same project directory to share project memories;
-explicit global memories are eligible across projects. Normal relevance and
-write gates still apply. Harness attribution distinguishes activity and usage,
-not memory ownership. Historical unattributed activity continues to count as
-OpenCode.
-
-```powershell
-$env:OPENCODE_MEMORY_DIR = 'C:\Users\YourName\agent-memory'
-pi
-```
+explicit global memories are eligible across projects.
 
 Pi reads `pi.json` in that memory directory (default:
-`~/.config/opencode/memory/pi.json`). Set `PI_MEMORY_CONFIG` to an absolute path
-to select another file. Settings are validated at startup and do not affect the
-other adapters. For example:
-
-```json
-{
-  "autoCapture": true,
-  "captureOnCompact": true,
-  "injectBudget": 1200,
-  "frontierBudget": 3600,
-  "pullTools": ["read", "grep", "find"],
-  "pullOutputChars": 512
-}
-```
-
-**Automatic capture is enabled by default.** It makes an additional model call
-using the current model and Pi's configured provider/auth registry. The shared
-engine scrubs credentials from public transcript text; thinking blocks and raw
-tool results are excluded. Normal provider charges apply. Set `autoCapture` to
-`false` to disable it, or `captureOnCompact` to `false` to retain turn-end capture
-only. `captureModel: "provider/model-id"` selects a registered capture model;
-an unavailable selection is refused. See [shared options](docs/reference/options.md).
-
-Capture renders the most recent 40 user turns in the selected window, retaining
-source-message positions for delta capture. Earlier branch history kept by Pi
-after compaction does not prevent new facts from reaching capture. Provider failures
-report fixed diagnostic categories; raw provider error messages are never included
-in the adapter's console warnings or evidence because they may echo credentials.
-
-For programmatic configuration, an extension next to the installed package can
-export `createPiMemory({ options: { autoCapture: false } })`, imported from
-`opencode-self-improvement/pi`. Remove the default registration before loading
-that file with `-e`; load only one memory entry point per session.
+`~/.config/opencode/memory/pi.json`); set `PI_MEMORY_CONFIG` to another path.
+Settings are validated at startup and do not affect the other adapters.
+**Automatic capture is enabled by default** — an additional model call using the
+current model and Pi's configured provider/auth registry, with credentials
+best-effort scrubbed and thinking blocks and raw tool results excluded. Normal
+provider charges apply. Set `autoCapture` to `false` to disable it. See
+[shared options](docs/reference/options.md).
 
 ## Verify or remove
 
-1. Run `/memory-report` or `/memory`, then `/repo-init` if desired.
+1. Run `/memory-report`, then `/repo-init` if desired.
 2. Have Pi read a project file and explicitly save a verified fact with
    `memory_remember`.
 3. Start another session in the same project and recall it with `memory_recall`.
-4. Recall it from OpenCode or oh-my-pi using the same store. Check another project
-   to confirm that project memories stay scoped and explicitly global ones remain
-   eligible.
+4. Recall it from OpenCode or oh-my-pi using the same store.
 
-Remove a local registration with `pi remove /absolute/path/to/installed/package`,
-using the same source path shown by `pi list`. Removal leaves the store
-intact. Restart Pi after registration changes.
+Remove a local registration with `pi remove /absolute/path/to/installed/package`
+(the same source path shown by `pi list`). Removal leaves the store intact.
+Restart Pi after registration changes.
 
-An agent can follow this installation request:
+## Working on the plugin
 
-> Install the upstream Pi adapter from this checkout. Read README.pi.md first.
-> Verify the Pi version and locate the installed Pi CLI. Register this package
-> using its Pi manifest, and retain its directory.
-> Use my selected existing memory directory for shared project/global memories.
-> Verify tools and recall with an isolated test fact. Report the selected store,
-> configuration, and whether automatic capture is enabled.
+```sh
+npm install --omit=dev   # or `bun install`
+pi install .
+pi list
+```
 
-## How this relates to oh-my-pi
-
-The adapters share the runtime, all tool handlers, gates, store, capture queue,
-public-text transcript decoder, content-delivery helpers, usage folding and
-configuration parsing. Their native event wiring and model calls stay separate:
-
-| Boundary | Pi 1.7.0 | oh-my-pi 19.2.1 |
-| --- | --- | --- |
-| Package entry | `pi.extensions`, `/pi` | `omp.extensions`, `/oh-my-pi` |
-| Prompt | String; user/custom trigger distinction | Array; prompt/revive distinction |
-| Session replacement | Teardown and rebuild; `session_start` | Switch/clear/branch callbacks |
-| Shell exits | `structuredContent.exit_code`; bash and PowerShell | `details.exitCode` |
-| Capture model | Host registry `streamSimple`, request-time authentication | Host SDK `completeSimple`, bound credential resolver |
-| Compaction anchors | Prepared summary context, native summarization | `session.compacting` extra context |
-| Reasoning usage | `usage.reasoning` | `usage.reasoningTokens` |
-
-Pi's `find` maps to the shared engine's `glob` operation; `powershell` maps to
-`shell`. Pull configuration accepts native Pi names. Structured tool output and
-image blocks survive appended memory context.
-
-## Validation and limits
-
-The same nine runtime contract scenarios run against the reference harness,
-OpenCode, oh-my-pi and Pi. Unit tests need no running host. The pinned integration
-suite exercises Pi's actual loader, dispatcher, provider registry, lifecycle,
-compaction and CLI against a local scripted model:
+Pi links a local directory, so retain it. The package's `pi.extensions`
+manifest selects the Pi adapter; its `omp.extensions` manifest selects
+oh-my-pi; OpenCode keeps the default package entry point. For a packed copy,
+run `npm pack` (or `bun pm pack`) in the checkout, create an installation
+directory with a private `package.json`, run
+`npm install --ignore-scripts /absolute/path/memory.tgz` there, then
+`pi install /absolute/path/to/installation/node_modules/opencode-self-improvement`.
+Host SDKs are development dependencies and are not shipped as runtime
+dependencies of the plugin.
 
 ```sh
 bun install --cwd integration/pi --frozen-lockfile
@@ -153,39 +71,9 @@ bun install --cwd integration/oh-my-pi --frozen-lockfile
 bun run test:pi
 ```
 
-Cross-host checks also require the OpenCode executable (select it with
-`OPENCODE_BIN` if needed). CI runs on Linux and Windows. These tests establish
-local scripted-provider behavior; live hosted-provider billing and interactive
-terminal rendering are not covered.
-
-Pi does not have oh-my-pi's extra-context compaction hook. The adapter adds memory
-anchors as summary-only context in the preparation payload, then leaves Pi's
-native summarizer in control of model/auth routing, retry policy and file tracking.
-It carries forward standard file details from older extension-generated summaries.
-A later extension can replace or cancel summarization before Pi makes its request.
-Capture starts only after successful compaction and mines the original snapshot,
-excluding the added memory context. No synthetic entry is added to session history.
-
-Turn-end capture starts at Pi's `agent_settled` boundary, after retries and queued
-continuations finish. It reads the active branch's original message entries,
-preserving cursor slots across user turns and excluding synthetic summaries.
-Aborted runs do not start capture. Generation runs in the background using the
-selected model's SDK-default output budget and the capture request's abort signal.
-The shared `captureRequestTimeoutMs` setting (default 60,000 ms) bounds model
-lookup and generation, independently of shutdown. There is no adapter-specific
-token cap. The shared five-minute cooldown
-applies independently to turn-end and compaction capture; an event does not
-guarantee another model call.
-Cooperative shutdown awaits accepted capture passes, local writes and their
-terminal evidence without a cleanup timer. Pi 1.7.0's print CLI also awaits this
-handler, so a slow provider can save before exit; a hung request is aborted by
-its own deadline and reports `request_timeout`. Forced process termination can
-still interrupt work.
-Use the public `AgentSessionRuntime.dispose()` lifecycle when embedding Pi: bare
-`AgentSession.dispose()` does not emit extension shutdown.
-
-Context receipts describe placement observed by the extension, not proof of
-provider consumption. Changing selected system context can change the cached
-conversation prefix. Usage reports describe retained assistant history, including
-off-branch entries, not billing; capture estimates are separate. OpenCode's
-interactive memory panel remains specific to OpenCode.
+The same nine runtime contract scenarios run against the reference harness,
+OpenCode, oh-my-pi and Pi — local scripted-provider behavior, not live
+hosted-provider billing or interactive rendering. Pi does not have oh-my-pi's
+extra-context compaction hook; capture starts only after successful compaction
+and mines the original snapshot. Cooperative shutdown awaits accepted capture
+passes and their terminal evidence without a cleanup timer.
