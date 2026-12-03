@@ -36,7 +36,7 @@ const USER_PATH = (process.env.PATH ?? "")
   .filter((dir) => dir && !/node_modules[\\/]\.bin$/.test(dir))
   .join(delimiter);
 
-function userBin(name) {
+function userBin(name: string) {
   for (const dir of USER_PATH.split(delimiter)) {
     for (const ext of ["", ".cmd", ".exe", ".ps1"]) {
       const candidate = join(dir, name + ext);
@@ -52,7 +52,7 @@ if (!PI_CLI) console.log("readme-install: pi CLI not on PATH; the Pi live leg ca
 if (!OPENCODE_CLI) console.log("readme-install: opencode CLI not on PATH; the OpenCode live leg cannot run");
 
 /** The install line from the first fenced sh block of a host README. */
-function installLine(readmePath, prefix) {
+function installLine(readmePath: string, prefix: string) {
   const text = readFileSync(readmePath, "utf8");
   const block = text.match(/```sh\r?\n([\s\S]*?)```/);
   if (!block) return undefined;
@@ -104,7 +104,7 @@ async function startFakeModel() {
   };
 }
 
-function requestTools(fakeDir) {
+function requestTools(fakeDir: string) {
   const log = join(fakeDir, "requests.jsonl");
   if (!existsSync(log)) return [];
   const tools = [];
@@ -119,7 +119,7 @@ function requestTools(fakeDir) {
   return tools;
 }
 
-function runCommand(line, cwd, env) {
+function runCommand(line: string, cwd: string, env: Record<string, string>) {
   const parts = line.split(/\s+/);
   return Bun.spawnSync(parts, {
     cwd,
