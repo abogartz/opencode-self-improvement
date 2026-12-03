@@ -10,9 +10,9 @@ and store as OpenCode and oh-my-pi.
 Pi 1.7.0 (`@earendil-works/pi-coding-agent`) runs on its own Node runtime —
 plain `pi`, no Bun required. Pi 1.7.0's floor is Node 22.19.0, which provides
 the `node:sqlite` store lock the engine uses. Bun is the development and test
-runtime of this repository; users never need it. Tested against upstream Pi
-1.7.0; published since 0.40.0. The older `@mariozechner/pi-coding-agent` package
-and earlier releases are untested.
+runtime of this repository; users never need it. The Pi adapter first shipped
+in 0.40.0, with plain-Node memory support in 0.41.0. Tested against upstream Pi
+1.7.0; the older `@mariozechner/pi-coding-agent` package and earlier are untested.
 
 ```sh
 pi install npm:opencode-self-improvement

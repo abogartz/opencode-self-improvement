@@ -167,14 +167,25 @@ describe.skipIf(!PI_CLI)("live install from the Pi README", () => {
     piScratch.push(scratch);
     const proj = join(scratch, "proj");
     mkdirSync(proj, { recursive: true });
+    // Both host subprocesses share one scratch agent dir and one scratch
+    // memory store, so the install registers into the sandbox and the
+    // session can never reach the real profile.
+    const agentDir = join(scratch, "agent");
+    mkdirSync(agentDir, { recursive: true });
+    const memoryDir = join(scratch, "memory");
+    const hostEnv = {
+      HOME: scratch,
+      PI_CODING_AGENT_DIR: agentDir,
+      OPENCODE_MEMORY_DIR: memoryDir,
+    };
     fake = await startFakeModel();
-    const install = runCommand(line, scratch, { HOME: scratch });
+    const install = runCommand(line, scratch, hostEnv);
     expect(
       install.exitCode,
       `${line}\n${install.stdout.toString().slice(0, 500)}\n${install.stderr.toString().slice(0, 500)}`,
     ).toBe(0);
     writeFileSync(
-      join(scratch, ".pi", "agent", "models.json"),
+      join(agentDir, "models.json"),
       JSON.stringify({
         providers: {
           fixture: {
@@ -210,7 +221,7 @@ describe.skipIf(!PI_CLI)("live install from the Pi README", () => {
       ],
       {
         cwd: proj,
-        env: { ...process.env, PATH: USER_PATH, HOME: scratch },
+        env: { ...process.env, PATH: USER_PATH, ...hostEnv },
         timeout: 120_000,
       },
     );
