@@ -227,7 +227,9 @@ function indexRows(): IndexRow[] {
 }
 
 /** The tree a document may cite as live code: sources, tests, benches. */
-function codeCorpus(): string {
+function codeCorpus(
+  roots = ["src", "test", "bench", "scripts", "integration", "e2e"],
+): string {
   const parts: string[] = [];
   const walk = (dir: string): void => {
     if (!existsSync(dir)) return;
@@ -238,12 +240,18 @@ function codeCorpus(): string {
         parts.push(readFileSync(p, "utf8"));
     }
   };
-  for (const dir of ["src", "test", "bench", "scripts", "integration", "e2e"])
-    walk(join(ROOT, dir));
+  for (const dir of roots) walk(join(ROOT, dir));
   return parts.join("\n");
 }
 
 const CODE_CORPUS = codeCorpus();
+
+/**
+ * Production source alone. A test that once pinned a retired identifier must
+ * not make a present-tense claim in a shipped document look current: the
+ * claim is about the behavior users get, and that lives in `src/`.
+ */
+const SRC_CORPUS = codeCorpus(["src"]);
 
 // Underscore is what makes the all-caps shape decidable: no English word
 // carries one, so a span in this shape is always a claim about a constant.
@@ -387,6 +395,58 @@ describe("decision-record claims", () => {
     // comfortably above both, and they only grow as records are added.
     expect(tokenClaims).toBeGreaterThanOrEqual(10);
     expect(pathClaims).toBeGreaterThanOrEqual(15);
+    expect(problems).toEqual([]);
+  });
+});
+
+// ---- live documentation identifier claims -----------------------------------
+//
+// The check above walks decision records only, so a present-tense claim in
+// any other document — the shipped README or anything under `docs/` — can
+// name a retired constant and every check stays green. This one walks every
+// Markdown file the suite reads and resolves the duration-constant shape
+// there, against production source only: the claim is about behavior, and a
+// test that still mentions the name does not restore the behavior. A record
+// that declares itself superseded is read down to its header region, the
+// same exemption the decision-record check gives it: below the header a
+// retired record legitimately names code that no longer exists. What this
+// resolves is identifier existence, not prose truth — a live constant
+// described wrongly still passes; only a name that exists nowhere in `src/`
+// fails.
+
+// The `*_MS` shape: a backticked span in it is a claim that a duration
+// constant exists, decidable for the same reason CODE_TOKEN is — no English
+// word carries the underscore. Narrowed to durations because that is the
+// constant class this repository's lifecycle decisions have retired.
+const MS_CLAIM = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+_MS$/;
+
+describe("live documentation claims", () => {
+  test("backticked duration constants in live docs exist in production source", () => {
+    const problems: string[] = [];
+    let retiredMentions = 0;
+    for (const file of FILES) {
+      const full = readFileSync(join(ROOT, file), "utf8");
+      const superseded = parseStatusLine(full) === "superseded";
+      const live = superseded ? headerRegion(full) : full;
+      if (superseded) {
+        // Count what the exemption hides, so the exemption above is known to
+        // have real history to exclude rather than an accidentally empty set.
+        for (const m of full.slice(live.length).matchAll(/`([^`\n]+)`/g))
+          if (MS_CLAIM.test(m[1])) retiredMentions++;
+      }
+      for (const m of live.matchAll(/`([^`\n]+)`/g)) {
+        const span = m[1];
+        if (!MS_CLAIM.test(span)) continue;
+        if (!SRC_CORPUS.includes(span))
+          problems.push(`${file} cites \`${span}\`, found nowhere in src/`);
+      }
+    }
+    // Floors so a rotting scan cannot narrow the live set to nothing and
+    // still report green: the README and the evidence log are scanned, and
+    // the superseded exemption has at least one retired name to hold.
+    expect(FILES).toContain("README.md");
+    expect(FILES).toContain("docs/internals/auto-capture-evidence.md");
+    expect(retiredMentions).toBeGreaterThanOrEqual(1);
     expect(problems).toEqual([]);
   });
 });
