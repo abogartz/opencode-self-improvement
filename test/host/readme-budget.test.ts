@@ -29,6 +29,12 @@ const lines = readme.replace(/\n$/, "").split("\n").length;
 const words = readme.trim().split(/\s+/).filter(Boolean).length;
 const issueRefs = [...readme.matchAll(/(?<![\w/])#\d{3,}/g)].length;
 
+/** Host pages: line counts ratcheted on the day the change landed. */
+const HOST_PAGES: [string, number][] = [
+  ["README.pi.md", 79],
+  ["README.oh-my-pi.md", 79],
+];
+
 describe("README stays an introduction", () => {
   test(`fits the page budget: ${lines} lines of ${MAX_LINES}`, () => {
     expect(
@@ -52,4 +58,18 @@ describe("README stays an introduction", () => {
       "existing debt, not an allowance: say it in the sentence, do not raise MAX_ISSUE_REFS",
     ).toBeLessThanOrEqual(MAX_ISSUE_REFS);
   });
+});
+
+describe("host pages stay at the install front door", () => {
+  for (const [file, ceiling] of HOST_PAGES) {
+    test(`${file} fits its ratchet: ${readFileSync(join(ROOT, file), "utf8").replace(/\n$/, "").split("\n").length} of ${ceiling}`, () => {
+      const hostLines = readFileSync(join(ROOT, file), "utf8")
+        .replace(/\n$/, "")
+        .split("\n").length;
+      expect(
+        hostLines,
+        `ratchet: cut or move to docs/, do not raise the ${file} ceiling`,
+      ).toBeLessThanOrEqual(ceiling);
+    });
+  }
 });
