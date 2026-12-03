@@ -1,6 +1,6 @@
 # Secret redaction: what it covers and what it cannot
 
-One best-effort credential rule set (`src/secrets.ts`) replaces recognized values
+One best-effort credential rule set (`src/store/secrets.ts`) replaces recognized values
 with `[redacted]`. Think of it as a metal detector at every door, not a safe: it
 stops the recognized shapes, and it will never promise it saw everything.
 
