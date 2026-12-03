@@ -1,21 +1,24 @@
 // Disposal awaits admitted work; request deadlines protect against hung hosts.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { type Fields, parseLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
+import { evidenceDir } from "../../src/core/config/paths.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
+import { safeErrorMessage } from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
@@ -444,4 +447,126 @@ test("cleanup awaits a slow unanswered capture beyond both former teardown bound
   const mark = evidenceBytes();
   await sleep(50);
   expect(appendedSince(mark)).toBe("");
+});
+
+test("dispose of an idle instance completes when the store root becomes refused", async () => {
+  const loaded = await loadPlugin(root, {
+    autoCapture: true,
+    captureModel: "fake/model",
+  });
+  plugin = loaded;
+  const configured = process.env.OPENCODE_MEMORY_DIR;
+  const warnings: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation(
+    (...args: unknown[]) => {
+      warnings.push(args.join(" "));
+    },
+  );
+  try {
+    // The heartbeat's existence check resolves the store root, so a root
+    // refused at dispose time must not turn cleanup into a rejection.
+    process.env.OPENCODE_MEMORY_DIR = "oops";
+    await loaded.cleanup();
+    plugin = undefined;
+  } finally {
+    warn.mockRestore();
+    process.env.OPENCODE_MEMORY_DIR = configured;
+  }
+  expect(
+    warnings.some(
+      (line) =>
+        line.includes("auto-capture dispose heartbeat failed") &&
+        line.includes("must be an absolute path"),
+    ),
+  ).toBe(true);
+});
+
+test("dispose names a long refused store root within the mirrored error bound", async () => {
+  const loaded = await loadPlugin(root, {
+    autoCapture: true,
+    captureModel: "fake/model",
+  });
+  plugin = loaded;
+  const configured = process.env.OPENCODE_MEMORY_DIR;
+  const warnings: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation(
+    (...args: unknown[]) => {
+      warnings.push(args.join(" "));
+    },
+  );
+  const prefix =
+    "[opencode-self-improvement] auto-capture dispose heartbeat failed (ignored): ";
+  // The bound read from the function that applies it, so this test cannot
+  // drift from the report path it is describing.
+  const cap = safeErrorMessage(new Error("x".repeat(1000))).length;
+  try {
+    process.env.OPENCODE_MEMORY_DIR = `oops/${"relative".repeat(40)}`;
+    await loaded.cleanup();
+    plugin = undefined;
+  } finally {
+    warn.mockRestore();
+    process.env.OPENCODE_MEMORY_DIR = configured;
+  }
+  const line = warnings.find((candidate) => candidate.startsWith(prefix)) ?? "";
+  // Both halves of the claim on the surface that carries it: the refusal class
+  // is named whatever the configured value's length, and the line stays inside
+  // the mirrored bound rather than growing with the value.
+  expect(line.startsWith(prefix)).toBe(true);
+  expect(line.includes("must be an absolute path")).toBe(true);
+  expect(line.length).toBeLessThanOrEqual(prefix.length + cap);
+  expect(cap).toBeLessThan(1000);
+});
+
+test("dispose of an idle instance completes when the store root is not a directory", async () => {
+  const loaded = await loadPlugin(root, {
+    autoCapture: true,
+    captureModel: "fake/model",
+  });
+  plugin = loaded;
+  const configured = process.env.OPENCODE_MEMORY_DIR;
+  const fileRoot = join(root, "not-a-directory");
+  writeFileSync(fileRoot, "a file where a store root belongs");
+  const warnings: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation(
+    (...args: unknown[]) => {
+      warnings.push(args.join(" "));
+    },
+  );
+  // Ask the gate what this host does instead of remembering an answer. The
+  // heartbeat's own condition is `existsSync(evidenceDir())`, so this call is
+  // the same one disposal makes: where it refuses, the wrapped heartbeat owes a
+  // trace naming the code it met; where it does not — a win32 host tightens no
+  // directory, so resolution succeeds and the gate simply reads false — the
+  // heartbeat is legitimately skipped and must not be invented. Either way the
+  // invariant under test holds: cleanup completes, and no store is created
+  // under a root that cannot hold one.
+  process.env.OPENCODE_MEMORY_DIR = fileRoot;
+  let refusedHere = true;
+  let refusalCode = "";
+  try {
+    evidenceDir();
+    refusedHere = false;
+  } catch (err) {
+    refusalCode = String((err as NodeJS.ErrnoException).code ?? "");
+  }
+  try {
+    await loaded.cleanup();
+    plugin = undefined;
+  } finally {
+    warn.mockRestore();
+    process.env.OPENCODE_MEMORY_DIR = configured;
+  }
+  const traced = warnings.filter((line) =>
+    line.startsWith(
+      "[opencode-self-improvement] auto-capture dispose heartbeat failed",
+    ),
+  );
+  if (refusedHere) {
+    expect(refusalCode.length > 0).toBe(true);
+    expect(traced.length).toBe(1);
+    expect(traced[0]).toContain(refusalCode);
+  } else {
+    expect(traced.length).toBe(0);
+  }
+  expect(existsSync(join(fileRoot, "evidence"))).toBe(false);
 });
