@@ -6,9 +6,10 @@
 // model reply, same distractors — differing only in what the availability
 // verdict does:
 //
-//   off               no availability check at all
-//   tag               #403 as shipped: store the row, tag it `restatable`,
-//                     retrieval gives it up first under a byte budget
+//   off               no availability policy: restatable rows carry no tag and no
+//                     demotion
+//   tag               every row kept, the restatable ones tagged, retrieval gives
+//                     them up first under a byte budget
 //   drop-at-read      P3 preview: the row is stored, and a read never shows it.
 //                     Applied to the background as well, because a read-time
 //                     drop would not know which rows capture wrote
@@ -35,12 +36,24 @@
 //     hand-written prose (they are the TREE, not gold); the ten transport facts
 //     and their queries are the committed dataset in bench/fixtures.
 //
+// The capture pass itself runs the SHIPPED policy, and since ADR 0009 (`fa9bade`)
+// that policy REFUSES a restatable candidate before the write gate. So no row this
+// pass writes can carry the tag: the tag lane is exercised by LEGACY rows seeded
+// into the store — rows a pre-policy capture wrote and the refusal commit
+// deliberately left in place, which is the population `tag` vs `delete-*` is about
+// now. And the write gate blocks `learning`/`blocker` rows that do not open
+// `When <symptom>:`; the scripted reply writes that shape, because it is what
+// the shipped prompt asks the model for. 16 of 16 scripted candidates reach
+// the store or conservation goes red naming the lost prose.
+//
 // MUST GO RED (exit 1) if any control fails — in particular the negative control
 // (a header-only budget scores 0 in every arm), the no-drop control (`tag` and
 // `off` hold the same rows), the scoring-validity control (a query must be able to
 // find its own gold alone in the store, or every recall figure here is meaningless
-// and green), the case bank (every adversarial verdict re-decided), and each win
-// claim. A harness that cannot fail does not count.
+// and green), the gold-not-in-store guard (a gold whose row never reached the
+// store is a bench failure named as one, never a silent shrink of the ceiling's
+// denominator), the case bank (every adversarial verdict re-decided), and each
+// win claim. A harness that cannot fail does not count.
 //
 //   bun bench/runners/availability-policy-compare.ts
 import {
@@ -68,6 +81,7 @@ import { QUERY_STOPWORDS } from "../../src/recall/score.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
+import { scanControlHolds } from "../lib/scan-control.ts";
 import { loadPlugin } from "../../test/harness.ts";
 import { AVAILABILITY_CASES } from "../fixtures/availability-cases.ts";
 import { availabilityIndex as historicalAvailabilityIndex } from "../fixtures/available-362655c.ts";
@@ -232,6 +246,32 @@ try {
       .join("\n") + "\n",
   );
 
+  // The tag lane needs restatable rows IN the store, and a capture pass will never
+  // write one again: since ADR 0009 a restatable candidate is refused before the
+  // gate. What real stores hold are the pre-policy rows the refusal commit left
+  // alone — verbatim restatements of the documented facts, tagged `restatable`,
+  // which is exactly what capture wrote before `fa9bade`. They are the population
+  // the tag / drop / delete policies act on, and the gold guard below treats one
+  // going missing as a bench failure, never as a retrieval result.
+  const legacyTsList = DOCUMENTED.map((_, i) =>
+    new Date(Date.UTC(2026, 0, 2, 0, 0, 0, 1_000 + i * 7)).toISOString(),
+  );
+  const legacySeeded = DOCUMENTED.map((d, i) =>
+    formatLine({
+      ts: legacyTsList[i],
+      type: "learning",
+      scope: "widget-api",
+      content: d,
+      status: "settled",
+      tags: [RESTATABLE_TAG],
+    }),
+  );
+  appendFileSync(
+    join(process.env.OPENCODE_MEMORY_DIR, `${dateStr()}.logfmt`),
+    legacySeeded.join("\n") + "\n",
+  );
+  const legacyTs = new Set(legacyTsList);
+
   // The reply carries keyword lists, because the SHIPPED prompt asks for them
   // ("kw: 3-5 search keywords for how a DIFFERENT session would ask for this",
   // src/capture/prompt.ts) and the write path persists them
@@ -239,18 +279,50 @@ try {
   // reply without them is not the reply production makes, and the difference is not
   // cosmetic: it moves the retrieval ceiling by five queries, which is what review
   // round 4 (WhollyMindless) caught. The lists are the dataset's authored ones.
+  // The shipped prompt tells the model to open `learning`/`blocker` rows with the
+  // observable trigger — "When <symptom>: <fact>" (`src/capture/prompt.ts`) — and
+  // the write gate enforces it (gate 4, `symptom_missing`). A scripted reply
+  // without the opener is not the reply production makes, and this fixture once
+  // paid for that: 12 of 16 candidates never reached the store, and every
+  // control was scored over the rows that did. These symptoms are session observations the
+  // tree does not state — which is what keeps a symptom-first row over a
+  // documented fact a new claim the refusal matcher must keep
+  // (`new-clause-rides-restatement` in the case bank).
+  const DOCUMENTED_SYMPTOMS = [
+    "requests that should have been throttled went through anyway",
+    "pods restart in staging while the app serves traffic fine",
+    "a revoked session still authenticates for a minute",
+    "the nightly export job finished with an empty file",
+    "two dashboards disagree on the name of one statement",
+    "a schema-change ticket has been blocked for two sprints",
+  ];
+  const TRANSPORT_SYMPTOMS: Record<string, string> = {
+    m02: "requests that should have been throttled went through locally",
+    m04: "the readiness probe passed while the pod refused work",
+    m07: "a logged-out token still authenticated a minute later",
+    m10: "a customer data download killed the pod with OOM",
+    m12: "the slow-query report grouped names that end alike",
+    m14: "adding an index on widget_events froze writes for minutes",
+  };
+  const symptomFirst = (type: string, symptom: string, fact: string): string =>
+    type === "learning" || type === "blocker"
+      ? `When ${symptom}: ${fact}`
+      : fact;
   const candidates = [
-    ...DOCUMENTED.map((content) => ({
+    ...DOCUMENTED.map((content, i) => ({
       type: "learning",
       scope: "widget-api",
-      content,
+      content: symptomFirst("learning", DOCUMENTED_SYMPTOMS[i]!, content),
     })),
     ...TRANSPORT.map((m) => {
       const kw = keywordsFor(m.id);
+      const symptom = TRANSPORT_SYMPTOMS[m.id];
       return {
         type: m.type,
         scope: m.scope,
-        content: withCommand(m.content),
+        content: symptom
+          ? symptomFirst(m.type, symptom, withCommand(m.content))
+          : withCommand(m.content),
         ...(kw && kw.length ? { kw } : {}),
       };
     }),
@@ -310,10 +382,14 @@ try {
 
   // The seeded background, read back from the store rather than from the fixture
   // builder, so the rows scored are the rows a session would really see. They are
-  // identical in every arm: the arms differ only in the availability policy.
+  // identical in every arm: the arms differ only in the availability policy. The
+  // legacy restatable rows are a separate population, because the policy is
+  // supposed to act on them — `seeded` stays the neutral competition.
   const seeded = (await loadAll()).filter(
-    (m) => isActive(m) && !m.tags?.includes("auto-capture"),
+    (m) =>
+      isActive(m) && !m.tags?.includes("auto-capture") && !legacyTs.has(m.ts),
   );
+  const legacyRows = (await loadAll()).filter((m) => legacyTs.has(m.ts));
 
   // Verdicts from the SHIPPED check, over every row selection sees — captured rows
   // AND background. Scoring only the captured rows would hide restatable bytes that
@@ -350,7 +426,7 @@ try {
    * spent" figures for `drop-at-read` are vacuous either way unless the check
    * fires on something other than this one pass.
    */
-  const backgroundRestatable = seeded.filter(isRestatable);
+  const backgroundRestatable = [...seeded, ...legacyRows].filter(isRestatable);
   /**
    * The tracked tree, as text, read back the way the check reads it. Used for two
    * things below: whether a marked row has ANY support in the tree, and whether
@@ -370,8 +446,8 @@ try {
       .split(/[^a-z0-9']+/)
       .filter((t) => t.length > 3 && !QUERY_STOPWORDS.has(t)),
   );
-  /** Every row the check marks, captured or background. */
-  const markedAll = [...stored, ...seeded].filter(isRestatable);
+  /** Every row the check marks, captured, legacy or background. */
+  const markedAll = [...stored, ...seeded, ...legacyRows].filter(isRestatable);
   /** Marked rows that share no substantive word with the tree: marked on nothing. */
   const markedWithoutSupport = markedAll.filter((m) => {
     const rowTokens = m.content
@@ -380,11 +456,17 @@ try {
       .filter((t) => t.length > 3 && !QUERY_STOPWORDS.has(t));
     return !rowTokens.some((t) => treeTokens.has(t));
   });
-  /** Seeded rows that quote a sentence of the tree — the base rate's explanation. */
-  const seededSharingTree = seeded.filter((m) => {
+  /** Store rows (background + legacy) that quote a sentence of the tree — the
+   *  base rate's explanation. */
+  const seededSharingTree = [...seeded, ...legacyRows].filter((m) => {
     const c = m.content.toLowerCase();
+    // Sentences are taken per LINE first, with bullet markers stripped: a README
+    // bullet is a sentence here, and splitting the whole file on punctuation
+    // would glue the file header onto the first bullet so no content row could
+    // ever `includes()` it.
     return treeText
-      .split(/[.;:]\s/)
+      .split("\n")
+      .flatMap((line) => line.replace(/^\s*[-*]\s+/, "").split(/[.;:](?:\s|$)/))
       .some(
         (s) =>
           s.split(/\s+/).filter(Boolean).length >= 6 && c.includes(s.trim()),
@@ -430,16 +512,27 @@ try {
     "delete-original",
   ] as const;
   function armsWith(background: Memory[]): Record<string, Memory[]> {
+    // The policy population is everything an availability policy can act on:
+    // the rows this pass captured, plus the legacy restatable rows. Since ADR
+    // 0009 the captured rows are all restatement-free, so the legacy rows are
+    // what separates the arms — which is the honest shape of the comparison now.
+    const policy = [...stored, ...legacyRows];
     const kept: Record<string, Memory[]> = {
-      off: stored.map((m) => ({ ...m, tags: ["auto-capture"] })),
-      tag: stored,
+      // The tag is stripped from the legacy rows too: `restatableBytes` is counted
+      // by the shipped verdict, so a tagged row would demote in this arm as well
+      // and the byte comparison against `tag` would score nothing.
+      off: policy.map((m) => ({
+        ...m,
+        tags: (m.tags ?? []).filter((t) => t !== RESTATABLE_TAG),
+      })),
+      tag: policy,
       // Applied to the BACKGROUND too: a read-time drop would not know which rows
       // capture wrote, and the seeded rows are restatable by the same check.
-      "drop-at-read": stored,
-      "delete-hardened": stored.filter(
+      "drop-at-read": policy,
+      "delete-hardened": policy.filter(
         (m) => !m.tags?.includes(RESTATABLE_TAG),
       ),
-      "delete-original": stored.filter((m) => histOf(m) === null),
+      "delete-original": policy.filter((m) => histOf(m) === null),
     };
     const out: Record<string, Memory[]> = {};
     for (const k of Object.keys(kept))
@@ -505,19 +598,28 @@ try {
       ...extra,
     }) as unknown as Memory;
 
-  /** Queries whose gold is never retrieved, given a row-builder. */
-  async function blindAgainst(
+  /**
+   * Two lists, never one. `blind` is a retrieval result: the gold is in the
+   * store and still not alone-retrievable. `absent` is a bench failure: the gold
+   * never reached the store, so the query cannot be scored at all. An earlier
+   * revision pushed both into one blind list with a `?` suffix, so the ceiling
+   * sentence named 21 queries while scoring fewer, and a control whose whole job
+   * was to notice a family gone blind printed PASS while six of its ten golds were
+   * missing. Absent golds are kept OUT of the scored denominator.
+   */
+  async function scoreGoldAlone(
     build: (
       q: (typeof transportQueries)[number],
       i: number,
     ) => Memory | undefined,
     probe: (q: (typeof transportQueries)[number], row: Memory) => string,
-  ): Promise<string[]> {
+  ): Promise<{ blind: string[]; absent: string[] }> {
     const blind: string[] = [];
+    const absent: string[] = [];
     for (const [i, q] of transportQueries.entries()) {
       const row = build(q, i);
       if (!row) {
-        blind.push(`${q.gold}?`);
+        absent.push(q.gold);
         continue;
       }
       const { block } = await selectRelevant(
@@ -530,12 +632,12 @@ try {
       );
       if (!block.includes(probe(q, row))) blind.push(q.gold);
     }
-    return blind;
+    return { blind, absent };
   }
 
   const goldOf = (q: (typeof transportQueries)[number]) =>
     withCommand(byId.get(q.gold)!.content);
-  const blindExact = await blindAgainst(
+  const exact = await scoreGoldAlone(
     (q, i) => {
       const row = exactRowFor(q.gold);
       return (
@@ -548,21 +650,29 @@ try {
     },
     (q) => goldOf(q).slice(0, 60),
   );
+  const blindExact = exact.blind;
+  /** Queries whose gold never reached the store — guarded, and excluded below. */
+  const absent = exact.absent;
+  const scoredT = transportQueries.length - absent.length;
   // The counterfactual is now the keyword-FREE row, because that is the variation
   // production can actually produce: the prompt says "Omit (or []) when the content
   // already uses those words". So the second ceiling measures what a capture reply
-  // without keywords would score, on the same rows.
-  const blindNoKw = await blindAgainst(
+  // without keywords would score, on the same rows, over the same denominator.
+  const noKw = await scoreGoldAlone(
     (q, i) => {
       const row = exactRowFor(q.gold);
-      return {
-        ...row,
-        kw: [],
-        ts: `2026-01-03T12:00:${String(i % 60).padStart(2, "0")}.000Z`,
-      } as Memory;
+      return (
+        row &&
+        ({
+          ...row,
+          kw: [],
+          ts: `2026-01-03T12:00:${String(i % 60).padStart(2, "0")}.000Z`,
+        } as Memory)
+      );
     },
     (q) => goldOf(q).slice(0, 60),
   );
+  const blindNoKw = noKw.blind;
   const blindDoc: string[] = [];
   for (const [i, q] of documentedQueries.entries()) {
     const { block } = await selectRelevant(
@@ -576,8 +686,8 @@ try {
     if (!block.includes(q.content.slice(0, 60)))
       blindDoc.push(q.content.slice(0, 34));
   }
-  const ceilingT = transportQueries.length - blindExact.length;
-  const ceilingNoKw = transportQueries.length - blindNoKw.length;
+  const ceilingT = scoredT - blindExact.length;
+  const ceilingNoKw = scoredT - blindNoKw.length;
   const ceilingD = documentedQueries.length - blindDoc.length;
 
   const unlimited = await selectRelevant(
@@ -663,23 +773,19 @@ try {
   // side of the delete arms, and it is invisible in any single-budget column.
   const restatableStored = (rows: Memory[]) =>
     rows.filter((m) => m.ts !== guidedRow.ts && verdictOf(m) !== null).length;
-  /** The same count restricted to rows THIS pass captured. */
   const capturedTs = new Set(stored.map((m) => m.ts));
   /**
-   * Everything in an arm that this pass did NOT capture, in a stable order. Equal
-   * across arms by construction, so any difference is a filter bug.
+   * The neutral competition only: legacy rows are policy material, so the delete
+   * arms legitimately hold fewer of them, and `drop-at-read` hides them at read
+   * time. Comparing them across arms would score the policy, not a filter bug.
    */
-  const nonCaptured = (rows: Memory[]) =>
+  const distractorsIn = (rows: Memory[]) =>
     rows
-      .filter((m) => !capturedTs.has(m.ts))
+      .filter((m) => !capturedTs.has(m.ts) && !legacyTs.has(m.ts))
       .map((m) => m.ts)
       .sort();
-  const expectedNonCaptured = [...seeded.map((m) => m.ts), guidedRow.ts].sort();
-  const restatableCaptured = (rows: Memory[]) =>
-    rows.filter(
-      (m) =>
-        capturedTs.has(m.ts) && m.ts !== guidedRow.ts && verdictOf(m) !== null,
-    ).length;
+  const expectedDistractors = [...seeded.map((m) => m.ts), guidedRow.ts].sort();
+
   const transportStored = (rows: Memory[]) =>
     TRANSPORT.filter((g) =>
       rows.some((m) => m.content.includes(withCommand(g.content).slice(0, 60))),
@@ -737,18 +843,28 @@ try {
   );
   lines.push("");
   lines.push(
-    `**Ceiling.** ${ceilingT} of ${transportQueries.length} transport queries retrieve their own gold ` +
+    `**Ceiling.** ${ceilingT} of ${scoredT} transport queries ` +
+      `${absent.length ? "whose gold reached the store " : ""}retrieve their own gold ` +
       `when that gold is the ONLY row in the store, measured on the exact captured rows the arms ` +
       `retrieve; ${ceilingD} of ${documentedQueries.length} doc queries do. Every recall figure above is ` +
       `out of those, not out of ${transportQueries.length} — the best arm reaches ` +
       `${Math.max(...names.map((n) => cell(n, FRACS[FRACS.length - 1]!).transportHits))}/${ceilingT}, ` +
       `which is ${Math.max(...names.map((n) => cell(n, FRACS[FRACS.length - 1]!).transportHits)) === ceilingT ? "at the achievable ceiling" : "below it"}. ` +
+      (absent.length === 0
+        ? `All ${transportQueries.length} golds are in the store, so the scored denominator is the full ` +
+          `query set — a control below keeps it that way, because a gold that never reached the store is ` +
+          `bench failure, not a retrieval result (#629). `
+        : `${absent.length} queries score NOTHING because their gold never reached the store ` +
+          `(${[...new Set(absent)].join(", ")}) — they are named here, guarded by their own control below, ` +
+          `and kept OUT of the denominator: counting them as misses would let this sentence name ` +
+          `${transportQueries.length} cases while measuring ${scoredT}, which is exactly how #629 read ` +
+          `PASS over a silently shrunk score. `) +
       `The counterfactual is reported beside it, because the prompt lets the model omit keywords ("Omit ` +
       `(or []) when the content already uses those words") and that choice is measurable: strip the ` +
       `${capturedWithKw} keyword lists the reply carried and the ceiling falls to ` +
-      `${ceilingNoKw}/${transportQueries.length}. Keywords are load-bearing for ` +
+      `${ceilingNoKw}/${scoredT}. Keywords are load-bearing for ` +
       `${ceilingT - ceilingNoKw} of these pairs, not decoration. ` +
-      `${[...new Set(blindExact)].join(", ")} is unretrievable either way — that is the scorer/dataset ` +
+      `${blindExact.length ? `${[...new Set(blindExact)].join(", ")} is unretrievable either way` : "No stored gold is unretrievable"} — that is the scorer/dataset ` +
       `finding (#405), reported here and not this bench's to fix. Omitting keywords adds ` +
       `${[...new Set(blindNoKw.filter((x) => !blindExact.includes(x)))].join(", ") || "nothing"} to ` +
       `that list.`,
@@ -779,9 +895,11 @@ try {
   // able to outlive the number that makes it true.
   lines.push(
     `**Where the tag lands.** ${tagged.length} of ${stored.length} rows this pass wrote carry it ` +
-      `(${Math.round((tagged.length / stored.length) * 100)}%), against ${backgroundRestatable.length} ` +
-      `of ${seeded.length} rows already in the store when the pass ran ` +
-      `(${Math.round((backgroundRestatable.length / seeded.length) * 100)}%). ` +
+      `(${Math.round((tagged.length / stored.length) * 100)}%) — under ADR 0009 a restatable ` +
+      `candidate is refused before the gate, so a new pass writes zero tagged rows — against ` +
+      `${backgroundRestatable.length} ` +
+      `of ${seeded.length + legacyRows.length} rows already in the store when the pass ran ` +
+      `(${Math.round((backgroundRestatable.length / (seeded.length + legacyRows.length)) * 100)}%). ` +
       (backgroundRestatable.length === 0
         ? `That 0 is a property of this fixture, not of the check: ${seededSharingTree.length} of the ` +
           `${seeded.length} seeded rows quote a sentence of the tracked tree, so there was nothing there ` +
@@ -890,14 +1008,17 @@ try {
   // mode this whole file exists to catch: a harness measuring something else.
   check(
     seeded.length > 0 &&
-      names
-        .filter((n) => n !== "drop-at-read")
-        .every(
-          (n) =>
-            JSON.stringify(nonCaptured(arms[n]!)) ===
-            JSON.stringify(expectedNonCaptured),
-        ),
-    `the background really competes: the ${seeded.length} seeded rows plus the guided control are the identical set in every storage arm (sizes ${names.map((n) => arms[n]!.length).join("/")} — drop-at-read is smaller on purpose, it filters at read time) — RED if a filter drops them again`,
+      names.every(
+        (n) =>
+          JSON.stringify(distractorsIn(arms[n]!)) ===
+          JSON.stringify(expectedDistractors),
+      ),
+    `the background really competes: the ${seeded.length} seeded rows plus the guided control are the identical set in every arm (sizes ${names.map((n) => arms[n]!.length).join("/")} — arms may differ only on the ${legacyRows.length} legacy restatable rows, which the policy exists to act on) — RED if a filter drops them again`,
+  );
+  check(
+    legacyRows.length === DOCUMENTED.length &&
+      legacyRows.every((m) => m.tags?.includes(RESTATABLE_TAG)),
+    `the legacy tag lane is in the store: ${legacyRows.length} of ${DOCUMENTED.length} pre-policy rows loaded back carrying \`${RESTATABLE_TAG}\` — RED if the seeding drifts, because every tag / delete / read-drop control measures these rows and none of them can fail vacuously`,
   );
   // The historical baseline is only faithful while the vendored copy is the
   // historical module. Checked against the object, not against a remembered count.
@@ -930,15 +1051,19 @@ try {
     arms.tag!.length === arms.off!.length &&
       new Set(arms.tag!.map((m) => m.content)).size ===
         new Set(arms.off!.map((m) => m.content)).size,
-    `no drop: the tag arm holds every row the no-check arm holds (${arms.tag!.length}), of which ${tagged.length} carry the tag — RED if any path in available.ts prevents a write`,
+    `no drop: the tag arm holds every row the no-check arm holds (${arms.tag!.length}), of which ${arms["tag"]!.filter((m) => m.tags?.includes(RESTATABLE_TAG)).length} carry the tag — RED if any path in available.ts prevents a write`,
   );
-  // Pins the MEANING of the two scan fields, which a review round got wrong.
-  // `verdicts` counts candidates the availability check matched; `restatements`
-  // counts rows that really carry the tag. The verdict fires before the write
-  // gate, so a candidate the gate refuses (a dup, a credential-shaped scope) has a
-  // verdict and no row: `verdicts >= restatements`, and only `restatements` is a
-  // fact about the store. This fixture lands one verdict on a refused candidate,
-  // so it exercises the gap rather than assuming it away.
+  // Pins the MEANING of the two scan fields. `verdicts` counts candidates the
+  // availability check matched; `restatements` counts candidates it refused
+  // because of it. Under ADR 0009 every candidate the check matched is refused
+  // by it and none reaches the store, so the control holds when the two counts
+  // are equal and ZERO stored rows carry the tag: red when a refused candidate
+  // is stored (`tagged > 0`) or when a matched candidate escaped unrefused
+  // (`verdicts > restatements`). Neither count is compared with the tagged
+  // rows, because a healthy refusal reports verdicts=1 restatements=1 tagged=0
+  // — the shape pinned below — and an equality against the tag count would
+  // measure the fixture, not the code. Every shape of the predicate is pinned
+  // without model time in test/capture/bench-scan-control.test.ts.
   const scanLine = readFileSync(
     join(evidenceDir(), `${dateStr()}.logfmt`),
     "utf8",
@@ -952,19 +1077,23 @@ try {
   const scan = scanLine[0] ?? {};
   check(
     scanLine.length === 1 &&
-      Number(scan.restatements) === tagged.length &&
-      Number(scan.verdicts) >= tagged.length,
-    `the scan line separates its two numbers: verdicts=${scan.verdicts} (candidates the check matched) vs restatements=${scan.restatements} (rows that carry the tag) — RED if a verdict the write gate refused is reported as a tagged row, or if either field drifts`,
+      scanControlHolds({
+        verdicts: Number(scan.verdicts),
+        restatements: Number(scan.restatements),
+        taggedRows: tagged.length,
+      }),
+    `the scan line separates its numbers: verdicts=${scan.verdicts} (candidates the check matched), restatements=${scan.restatements} (refused because of it), ${tagged.length} stored rows carry the tag — RED when a refused candidate is stored (tagged > 0) or a matched candidate escaped unrefused (verdicts > restatements)`,
   );
   // Whether THIS fixture happens to contain a refused candidate is a property of
   // the fixture, not a claim about the code, so it is reported and not asserted.
   // The case itself is pinned in test/capture/capture-available.test.ts.
   lines.push("");
   lines.push(
-    `The scan line reported ${scan.verdicts} verdicts and ${scan.restatements} tagged rows; ` +
-      `${Number(scan.verdicts) - Number(scan.restatements)} of those verdicts landed on a candidate ` +
-      `the write gate refused. The two fields are kept apart because a single number invites reading ` +
-      `a verdict as a stored row.`,
+    `The scan line reported ${scan.verdicts} verdicts and ${scan.restatements} refusals; ` +
+      `${tagged.length} of the ${stored.length} rows this pass wrote carry the tag. The two fields ` +
+      `are kept apart because a single number invites reading a verdict as a stored row — under ` +
+      `ADR 0009 a verdict is a refusal, so a stored tagged row would be a second consequence and ` +
+      `must not ride on the refusal count.`,
   );
   lines.push("");
   // Conservation, named. The capture path is allowed to lose a row only to a
@@ -981,13 +1110,13 @@ try {
   check(
     originalKills.length >= TRANSPORT_WITH_COMMAND.length &&
       DOCUMENTED.every((d) =>
-        stored.some(
+        [...stored, ...legacyRows].some(
           (m) =>
             m.content.includes(d.slice(0, 40)) &&
             hist.check(m.content) !== null,
         ),
       ),
-    `the baseline is the historical rule, not a stand-in: the pinned 362655c module refuses ${originalKills.length} of ${stored.length} captured rows, including every documented fact and all ${TRANSPORT_WITH_COMMAND.length} command-stating ones — RED if the vendored module drifts or a hand-written approximation creeps back`,
+    `the baseline is the historical rule, not a stand-in: the pinned 362655c module refuses ${originalKills.length} of ${stored.length} captured rows, and every documented fact sits in the store on a row it refuses (the legacy tags carry those), with all ${TRANSPORT_WITH_COMMAND.length} command-stating captured rows among the kills — RED if the vendored module drifts or a hand-written approximation creeps back`,
   );
   check(
     transportStored(arms["delete-original"]!) < TRANSPORT.length,
@@ -1024,9 +1153,9 @@ try {
     `WIN vs no check at all, stated honestly: the tag arm never spends MORE block bytes on facts the tree already states, at any budget, and spends fewer where the budget binds (${col("tag", "restatableBytes")} vs ${col("off", "restatableBytes")})`,
   );
   check(
-    restatableCaptured(arms["delete-hardened"]!) === 0 &&
-      restatableCaptured(arms.tag!) > 0,
-    `deleting is not free: the tag arm keeps ${restatableCaptured(arms.tag!)} captured restatable facts a budget can still surface; #397's policy keeps ${restatableCaptured(arms["delete-hardened"]!)}, unreachable at any budget`,
+    restatableStored(arms["delete-hardened"]!) === 0 &&
+      restatableStored(arms.tag!) > 0,
+    `deleting is not free: the tag arm keeps ${restatableStored(arms.tag!)} restatable rows a budget can still surface; #397's policy keeps ${restatableStored(arms["delete-hardened"]!)}, unreachable at any budget`,
   );
   // The exemption can only be observed where the budget can physically hold the
   // line: at 15% the header plus the guided line exceeds the budget in EVERY arm,
@@ -1082,17 +1211,39 @@ try {
   // `drop-at-read` deleted all 16 captured rows because six of them were
   // restatable. Transport golds are NOT restatable, which is the entire premise
   // of the tag policy, so an arm that drops them is scoring a bug, not a policy.
+  // The dropped set is named, not just counted: the legacy restatable rows and
+  // the guided exemption are all of it. A ts-keyed verdict lookup (the original
+  // defect) drops transport rows and survives a bare count only by luck.
+  const droppedAtRead = [...arms.tag!]
+    .filter((m) => m.ts !== guidedRow.ts && isRestatable(m))
+    .map((m) => m.ts)
+    .sort();
   check(
     transportStored(arms["drop-at-read"]!) === TRANSPORT.length &&
       arms["drop-at-read"]!.length ===
-        arms.tag!.length -
-          [...arms.tag!].filter((m) => m.ts !== guidedRow.ts && isRestatable(m))
-            .length,
-    `a read-time drop removes exactly the restatable rows and nothing else: it keeps ${transportStored(arms["drop-at-read"]!)}/${TRANSPORT.length} transport facts and ${arms["drop-at-read"]!.length} of ${arms.tag!.length} rows — RED if a verdict is read from the wrong row, which is what a ts-keyed lookup does when a pass writes rows in one millisecond`,
+        arms.tag!.length - droppedAtRead.length &&
+      JSON.stringify(droppedAtRead) ===
+        JSON.stringify(
+          [...arms.tag!]
+            .filter((m) => legacyTs.has(m.ts))
+            .map((m) => m.ts)
+            .sort(),
+        ),
+    `a read-time drop removes exactly the restatable rows and nothing else: it keeps ${transportStored(arms["drop-at-read"]!)}/${TRANSPORT.length} transport facts and ${arms["drop-at-read"]!.length} of ${arms.tag!.length} rows, and the ${droppedAtRead.length} it drops are exactly the legacy restatable ones — RED if a verdict is read from the wrong row, which is what a ts-keyed lookup does when a pass writes rows in one millisecond`,
   );
   check(
     ceilingT > 0 && ceilingD > 0,
-    `the hit metric can score at all: ${ceilingT}/${transportQueries.length} transport (exact captured rows) and ${ceilingD}/${documentedQueries.length} doc queries retrieve their own gold alone${blindExact.length ? ` — unretrievable golds: ${[...new Set(blindExact)].join(", ")}` : ""} — RED if a family goes wholly blind, because a wholly blind family reports 0 in every arm and no other control would notice`,
+    `the hit metric can score at all: ${ceilingT}/${scoredT} transport (exact captured rows) and ${ceilingD}/${documentedQueries.length} doc queries retrieve their own gold alone${blindExact.length ? ` — unretrievable golds: ${[...new Set(blindExact)].join(", ")}` : ""} — RED if a family goes wholly blind, because a wholly blind family reports 0 in every arm and no other control would notice`,
+  );
+  // The gold-not-in-store guard. A gold whose row never reached the store is
+  // not a retrieval miss — the scorer/dataset finding speaks only for golds that ARE in
+  // the store. Counting an absent gold as a miss lets the ceiling sentence name
+  // every query while scoring fewer, and the control above stays green exactly
+  // when the measurement under it shrinks. This line owns that failure: it goes
+  // red with the missing gold named, and the scored denominator excludes it.
+  check(
+    absent.length === 0,
+    `gold-not-in-store is named, not blended: ${scoredT} of ${transportQueries.length} transport queries score because their gold reached the store; ${absent.length} gold${absent.length === 1 ? "" : "s"} never arrived${absent.length ? ` — ABSENT: ${[...new Set(absent)].join(", ")}` : ""} — RED because a missing row is a bench failure, and scoring it as a miss is how #629 read PASS over a denominator the sentence could not reach`,
   );
   // The tag's own claim, tested instead of asserted: a row is marked because the
   // tracked tree states the fact. A marked row with no substantive word in common
@@ -1102,7 +1253,7 @@ try {
   // vacuous pass is how a check that stopped working reads as green.
   check(
     markedAll.length > 0 && markedWithoutSupport.length === 0,
-    `every marked row is supported by the tracked tree: ${markedAll.length} marked of ${stored.length + seeded.length} rows, ${markedWithoutSupport.length} with no substantive word in common${markedWithoutSupport.length ? ` — ${markedWithoutSupport.map((m) => m.content.slice(0, 40)).join(" | ")}` : ""} — RED if a row is marked on nothing, or if nothing is marked at all`,
+    `every marked row is supported by the tracked tree: ${markedAll.length} marked of ${stored.length + seeded.length + legacyRows.length} rows, ${markedWithoutSupport.length} with no substantive word in common${markedWithoutSupport.length ? ` — ${markedWithoutSupport.map((m) => m.content.slice(0, 40)).join(" | ")}` : ""} — RED if a row is marked on nothing, or if nothing is marked at all`,
   );
   check(
     sweep.every((s) =>

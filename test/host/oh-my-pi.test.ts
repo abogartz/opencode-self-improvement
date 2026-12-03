@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -22,8 +22,17 @@ const GLOBAL =
   "When vermilion tooling reports an expired cache: refresh the shared cache using the saffron command before repeating the operation.";
 const QUERY =
   "azurite deployment stale manifest and vermilion tooling expired cache";
+// The core error handler's own console line, asserted as shipped instead of
+// replacing the handler.
+const CORE_ERROR_WARNING =
+  "[opencode-self-improvement] lifecycle subscription or cleanup failed (ignored):";
 
-async function driver(cwd: string) {
+async function driver(
+  cwd: string,
+  config: Parameters<typeof createOhMyPiMemory>[0] = {
+    capture: () => undefined,
+  },
+) {
   const handlers = new Map<string, (event: any, ctx: OmpContext) => unknown>();
   const tools = new Map<string, OmpTool>();
   const api: OmpAPI = {
@@ -34,7 +43,7 @@ async function driver(cwd: string) {
       tools.set(tool.name, tool);
     },
   };
-  await extension(api);
+  await createOhMyPiMemory(config)(api);
   const context = (sid: string): OmpContext => ({
     cwd,
     sessionManager: { getSessionId: () => sid },
@@ -455,5 +464,44 @@ describe("oh-my-pi adapter", () => {
         tool.execute("late", {}, undefined, undefined, ctx),
       ).rejects.toThrow("closed");
     await handlers.get("session_shutdown")?.({}, ctx);
+  });
+
+  test("rejected tracked work still rejects the host callback and reports to core once", async () => {
+    const failure = new Error("host capture binding rejected");
+    const d = await driver(store.root, {
+      capture() {
+        throw failure;
+      },
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    let reported: string[] = [];
+    let hostReason: unknown;
+    try {
+      hostReason = await Promise.resolve(
+        d.emit("agent_end", {
+          messages: [],
+          willContinue: false,
+          awaitingAsyncWork: false,
+        }),
+      ).then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+      reported = warn.mock.calls
+        .map(([message]) => message)
+        .filter(
+          (message): message is string =>
+            typeof message === "string" &&
+            message.startsWith(CORE_ERROR_WARNING),
+        );
+    } finally {
+      warn.mockRestore();
+    }
+    // The host keeps the rejection it was handed, unconverted and not
+    // swallowed; core additionally sees the same failure once.
+    expect(hostReason).toBe(failure);
+    expect(reported).toEqual([
+      `${CORE_ERROR_WARNING} host capture binding rejected`,
+    ]);
   });
 });
