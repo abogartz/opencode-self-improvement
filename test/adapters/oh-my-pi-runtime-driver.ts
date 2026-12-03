@@ -45,6 +45,9 @@ export async function ohMyPiRuntimeDriver(
     sid = "fixture",
   ) => callbacks.get(name)?.(event, context(sid));
   let calls = 0;
+  // When set, the host-provided capture binding factory throws this value,
+  // so the tracked handler work rejects with it inside the native callback.
+  let nativeFailure: unknown;
   async function invoke(sid: string, name: string, args: unknown) {
     const tool = nativeTools.get(name);
     if (!tool) throw new Error(`Unknown tool: ${name}`);
@@ -75,6 +78,7 @@ export async function ohMyPiRuntimeDriver(
   await createOhMyPiMemory({
     options: config.options,
     capture(ctx) {
+      if (nativeFailure !== undefined) throw nativeFailure;
       const sid = ctx.sessionManager.getSessionId();
       return {
         messages: (transcripts.get(sid) ?? []).map((m) => ({
@@ -166,8 +170,13 @@ export async function ohMyPiRuntimeDriver(
       ]);
       await native("session_start", {}, event.sessionID);
     },
-    async error() {
-      throw new Error("oh-my-pi has no native lifecycle-error event");
+    async error(error) {
+      nativeFailure = error;
+      try {
+        await native("agent_end", { messages: [] });
+      } finally {
+        nativeFailure = undefined;
+      }
     },
   } satisfies {
     [K in keyof LifecycleHandlers]: (

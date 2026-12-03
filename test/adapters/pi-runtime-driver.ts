@@ -42,6 +42,9 @@ export async function piRuntimeDriver(
   const native = async (name: string, event: unknown, sid = "fixture") =>
     callbacks.get(name)?.(event, context(sid));
   let calls = 0;
+  // When set, the host-provided compaction callback throws this value, so
+  // the tracked handler work rejects with it inside the native callback.
+  let nativeFailure: unknown;
   async function invoke(sid: string, name: string, args: unknown) {
     const tool = nativeTools.get(name);
     if (!tool) throw new Error(`Unknown tool: ${name}`);
@@ -80,6 +83,7 @@ export async function piRuntimeDriver(
   await createPiMemory({
     options: config.options,
     async compaction(event, _ctx, anchors) {
+      if (nativeFailure !== undefined) throw nativeFailure;
       return {
         compaction: {
           summary: anchors.join("\n"),
@@ -187,8 +191,16 @@ export async function piRuntimeDriver(
       ]);
       await native("session_start", {}, event.sessionID);
     },
-    async error() {
-      throw new Error("Pi has no native lifecycle-error event");
+    async error(error) {
+      nativeFailure = error;
+      try {
+        await native("session_before_compact", {
+          preparation: { messagesToSummarize: [], turnPrefixMessages: [] },
+          signal: new AbortController().signal,
+        });
+      } finally {
+        nativeFailure = undefined;
+      }
     },
   } satisfies {
     [K in keyof LifecycleHandlers]: (

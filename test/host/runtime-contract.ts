@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { resetCaptureCooldowns } from "../../src/runtime/capture.ts";
 import { resetCaptureCursors } from "../../src/capture/policy.ts";
 import { readFileSync } from "node:fs";
@@ -30,6 +30,11 @@ export interface RuntimeDriver {
   context: TestHost["context"];
   ground: TestHost["ground"];
   turnEnd: TestHost["turnEnd"];
+  /**
+   * `"error"` drives the adapter's native failure path with a rejection the
+   * handler work carries. It rejects with the reason the host callback sees,
+   * or resolves when the host never holds a promise for that failure.
+   */
   emit<K extends keyof LifecycleHandlers>(
     name: K,
     event: Parameters<LifecycleHandlers[K]>[0],
@@ -47,6 +52,10 @@ const GLOBAL =
   "When vermilion tooling reports an expired cache: refresh the shared cache using the saffron command before repeating the operation.";
 const QUERY =
   "azurite deployment stale manifest and vermilion tooling expired cache";
+// The core error handler's own console line: the only trace a routed
+// rejection leaves, asserted instead of replacing the handler.
+const CORE_ERROR_WARNING =
+  "[opencode-self-improvement] lifecycle subscription or cleanup failed (ignored):";
 const TOOLS = [
   "remember",
   "update",
@@ -351,5 +360,33 @@ export function runtimeHostContract(
     await d.emit("compact", { sessionID: "capture", transcript: undefined });
     expect(readEvidenceLog()).toEqual(before);
     await d.dispose();
+  });
+
+  test("a failing native handler reaches core error handling once without changing its host-visible settle", async () => {
+    const d = await seat("project", { autoCapture: true });
+    const failure = new Error("native handler rejected");
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    let reported: string[] = [];
+    let hostReason: unknown;
+    try {
+      hostReason = await d.emit("error", failure).then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+      reported = warn.mock.calls
+        .map(([message]) => message)
+        .filter(
+          (message): message is string =>
+            typeof message === "string" &&
+            message.startsWith(CORE_ERROR_WARNING) &&
+            message.includes(failure.message),
+        );
+    } finally {
+      warn.mockRestore();
+    }
+    expect(reported).toHaveLength(1);
+    // A host holding the callback must reject with this very reason, never
+    // a converted one; a host that never held one sees no rejection.
+    expect(hostReason === undefined || hostReason === failure).toBe(true);
   });
 }
