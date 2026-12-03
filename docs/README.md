@@ -5,7 +5,7 @@ User-facing material lives in [`reference/`](reference/), maintainer evidence
 and design notes in [`internals/`](internals/), and decision records in
 [`adr/`](adr/). The [README](../README.md) holds the quick start; this file
 is the map. A new document anywhere under `docs/` must gain a line below —
-`test/doc-links.test.ts` fails the build when one does not.
+`test/host/doc-links.test.ts` fails the build when one does not.
 
 ## Using the plugin
 
