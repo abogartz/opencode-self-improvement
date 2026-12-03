@@ -331,6 +331,34 @@ function staleHandle(err: unknown): boolean {
 }
 
 /**
+ * "This connection object is closed", which is neither of the two classes above.
+ *
+ * It is reachable from this module's own rules. A cached connection is idle
+ * unless a section is running on it, and an acquisition that is backing off
+ * under contention has not entered a section yet — so the very wait that keeps
+ * it retrying is also what lets a teardown (`closeAllLockDatabases`) or the
+ * cache's LRU eviction take the handle out from under it. The retry loop then
+ * holds a closed database, and every later attempt fails the same way.
+ *
+ * `node:sqlite` reports this as a Node code with NO SQLite number attached:
+ * `ERR_INVALID_STATE`, "database is not open", on both runtimes — Bun and Node
+ * agree on the code and the message, and neither carries `errcode` or `errno`.
+ * Both classifiers above read the low byte of a number, so neither can see it,
+ * and an unclassified error is a refusal: the write fails naming the store
+ * file, while the store itself is fine and a fresh connection is all it needs.
+ *
+ * The repair is the stale handle's: the file behind the connection is
+ * untouched, only the handle died, so a fresh connection is the whole fix. The
+ * code alone is matched on purpose — every `ERR_INVALID_STATE` this call path
+ * can raise comes from a connection that is gone, and a code match does not
+ * depend on wording the two runtimes are free to rephrase.
+ */
+function closedHandle(err: unknown): boolean {
+  const e = err as { code?: string } | null;
+  return typeof e?.code === "string" && e.code === "ERR_INVALID_STATE";
+}
+
+/**
  * The classifier above, exposed for its pin in test/store/lock.test.ts.
  *
  * Getting this one line wrong is what made a crashed holder fatal, and the
@@ -341,6 +369,8 @@ function staleHandle(err: unknown): boolean {
 export const isLockContention = contention;
 /** Test seam for the stale-handle classification in test/store/lock.test.ts. */
 export const isStaleLockHandle = staleHandle;
+/** Test seam for the closed-handle classification in test/store/lock-closed-handle.test.ts. */
+export const isClosedLockHandle = closedHandle;
 
 /**
  * The store's privacy contract is owner-only files (README: new files 0600).
@@ -500,9 +530,13 @@ async function holdLock<T>(
       break;
     } catch (err) {
       if (!contention(err)) {
-        if (staleHandle(err) && !reconnected) {
-          // The store directory was rebuilt under this handle. Repair once and
-          // try again on a fresh connection; a second failure surfaces.
+        if ((staleHandle(err) || closedHandle(err)) && !reconnected) {
+          // Either the file behind this handle was replaced, or the handle
+          // itself was closed while this acquisition waited — a teardown or an
+          // eviction is allowed to close it, because it is not holding a
+          // section. One repair covers both: throw the connection away and
+          // reopen. The flag is shared, so a second failure of any kind
+          // surfaces, carrying its own code, rather than reopening forever.
           reconnected = true;
           dropLockDatabase(dbPath);
           db = await lockDatabase(dbPath, deadline);
