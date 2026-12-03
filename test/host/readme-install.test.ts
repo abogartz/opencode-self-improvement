@@ -48,8 +48,12 @@ function userBin(name: string) {
 
 const PI_CLI = userBin("pi");
 const OPENCODE_CLI = userBin("opencode");
-if (!PI_CLI) console.log("readme-install: pi CLI not on PATH; the Pi live leg cannot run");
-if (!OPENCODE_CLI) console.log("readme-install: opencode CLI not on PATH; the OpenCode live leg cannot run");
+if (!PI_CLI)
+  console.log("readme-install: pi CLI not on PATH; the Pi live leg cannot run");
+if (!OPENCODE_CLI)
+  console.log(
+    "readme-install: opencode CLI not on PATH; the OpenCode live leg cannot run",
+  );
 
 /** The install line from the first fenced sh block of a host README. */
 function installLine(readmePath: string, prefix: string) {
@@ -150,7 +154,8 @@ describe.skipIf(!PI_CLI)("live install from the Pi README", () => {
   let fake: { dir: string; port: number; stop(): void } | undefined;
 
   afterEach(() => {
-    for (const dir of piScratch.splice(0)) rmSync(dir, { recursive: true, force: true });
+    for (const dir of piScratch.splice(0))
+      rmSync(dir, { recursive: true, force: true });
     fake?.stop();
     fake = undefined;
   });
@@ -222,14 +227,19 @@ describe.skipIf(!OPENCODE_CLI)("live install from the front README", () => {
     // Resolved through the harness so the Windows cmd-shim case is handled.
     const harness = await import("../../e2e/support/harness.ts");
     const fake = await harness.startFake();
-    let guest;
+    let guest: import("../../e2e/support/harness.ts").Guest | undefined;
     try {
       // Placeholder plugin path: the project config is rewritten below so the
       // plugin comes from the global config via the documented install route.
       guest = harness.makeGuest(fake, "package-name-placeholder");
-      const config = JSON.parse(readFileSync(join(guest.projDir, "opencode.json"), "utf8"));
+      const config = JSON.parse(
+        readFileSync(join(guest.projDir, "opencode.json"), "utf8"),
+      );
       delete config.plugins;
-      writeFileSync(join(guest.projDir, "opencode.json"), JSON.stringify(config, null, 2));
+      writeFileSync(
+        join(guest.projDir, "opencode.json"),
+        JSON.stringify(config, null, 2),
+      );
       const line = installLine(FRONT_README, "opencode plugin add");
       if (!line) throw new Error("no opencode install line found");
       const install = runCommand(line, guest.root, { ...guest.env });

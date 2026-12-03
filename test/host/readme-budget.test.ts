@@ -63,7 +63,9 @@ describe("README stays an introduction", () => {
 describe("host pages stay at the install front door", () => {
   for (const [file, ceiling] of HOST_PAGES) {
     test(`${file} fits its ratchet: ${readFileSync(join(ROOT, file), "utf8").replace(/\n$/, "").split("\n").length} of ${ceiling}`, () => {
-      const hostLines = readFileSync(join(ROOT, file), "utf8").replace(/\n$/, "").split("\n").length;
+      const hostLines = readFileSync(join(ROOT, file), "utf8")
+        .replace(/\n$/, "")
+        .split("\n").length;
       expect(
         hostLines,
         `ratchet: cut or move to docs/, do not raise the ${file} ceiling`,
