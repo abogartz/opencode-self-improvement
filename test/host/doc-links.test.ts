@@ -72,6 +72,38 @@ function isShipped(path: string): boolean {
     (entry) => p === entry || p.startsWith(entry.replace(/\/$/, "") + "/"),
   );
 }
+const GUIDE_PAGES = ["docs/README.md", "docs/internals/secret-redaction.md"];
+
+// A span is path-shaped when it contains a `/` with a non-empty tail — a
+// file or nested path name. Everything else in the guide pages is not
+// path-shaped: identifiers, record IDs, token shapes, and bare directories
+// such as `docs/`, `reference/`, `internals/`, `adr/` or `evidence/` — the
+// tail after the first slash is empty, so there is no file to resolve. A
+// store-relative file with a tail (`evidence/foo`) is path-shaped and fails
+// its first-segment check, which is the intended fail-on-typo behaviour.
+function guidePageSpans(file: string): { raw: string; line: number }[] {
+  const lines = readFileSync(join(ROOT, file), "utf8").split("\n");
+  const out: { raw: string; line: number }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    for (const m of lines[i].matchAll(/`([^`\n]+)`/g)) {
+      const raw = m[1];
+      const slash = raw.indexOf("/");
+      if (slash <= 0) continue;
+      if (raw.slice(slash + 1).length === 0) continue;
+      out.push({ raw, line: i + 1 });
+    }
+  }
+  return out;
+}
+
+// The two references the gate is pinned against: a first-component typo on
+// either fails this case by name. Keep the two pages' own renames in sync
+// with these — the pin is the ticket's measured case, not a general
+// citation-accuracy check.
+const PINNED_REFERENCES = [
+  { file: "docs/README.md", raw: "test/host/doc-links.test.ts" },
+  { file: "docs/internals/secret-redaction.md", raw: "src/store/secrets.ts" },
+];
 
 describe("documentation links", () => {
   test("the suite is looking at the README and the docs", () => {
@@ -142,5 +174,50 @@ describe("documentation links", () => {
     for (const index of INDEXES) {
       expect(fromReadme.has(index)).toBe(true);
     }
+  });
+  test("inline-code repo-relative paths in the guide pages resolve", () => {
+    // Scoped to the two guide pages and to path-shaped spans (a `/` with a
+    // non-empty tail). What this cannot catch: a path that exists but is not
+    // the one meant (a citation could name a different real file), a claim
+    // written with no path identifier in it at all, historical references
+    // named in prose, and non-path citations such as identifiers and record
+    // IDs — those spans are not matched here. What it does catch: a
+    // first-component typo on a path-shaped span, which fails the pinned
+    // check below and the first-segment check further down — not a silent
+    // skip.
+    const found: { file: string; line: number; raw: string }[] = [];
+    for (const file of GUIDE_PAGES) {
+      found.push(
+        ...guidePageSpans(file).map(({ raw, line }) => ({ file, line, raw })),
+      );
+    }
+    // A scan that finds nothing would make the checks below pass vacuously.
+    expect(found.length).toBeGreaterThan(0);
+    expect(new Set(found.map((f) => f.file))).toEqual(new Set(GUIDE_PAGES));
+
+    // The pin: both pages must still name the reference the ticket measured.
+    // A first-component typo on either fails this line by name.
+    for (const { file, raw } of PINNED_REFERENCES) {
+      const named = found.filter((f) => f.file === file).map((f) => f.raw);
+      expect(named).toContain(raw);
+    }
+
+    // A path-shaped span whose first segment is not an existing top-level
+    // entry is a first-component typo — fail, do not silently skip.
+    const misspelled = found
+      .filter(({ raw }) => {
+        const first = raw.slice(0, raw.indexOf("/"));
+        return !existsSync(join(ROOT, first));
+      })
+      .map(({ file, line, raw }) => `${file}:${line} (\`${raw}\`)`);
+    expect(misspelled).toEqual([]);
+
+    const dead = found
+      .filter(({ raw }) => {
+        const first = raw.slice(0, raw.indexOf("/"));
+        return existsSync(join(ROOT, first)) && !existsSync(join(ROOT, raw));
+      })
+      .map(({ file, line, raw }) => `${file}:${line} (\`${raw}\`)`);
+    expect(dead).toEqual([]);
   });
 });

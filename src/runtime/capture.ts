@@ -1239,18 +1239,33 @@ export function configureAutoCapture(
         // contract), and a failed heartbeat must never turn cleanup into a
         // throw.
         if (turnEndSeen === 0 && passesStarted === 0) {
-          if (existsSync(evidenceDir()))
-            await recordBestEffort(
-              "auto_capture_dispose",
-              {
-                armed: true,
-                turn_end_events: 0,
-                passes: 0,
-                reason: "no_turn_end_observed",
-                subscribed: `[${host.subscribedEvents.join(",")}]`,
-              },
-              false,
+          try {
+            if (existsSync(evidenceDir()))
+              await recordBestEffort(
+                "auto_capture_dispose",
+                {
+                  armed: true,
+                  turn_end_events: 0,
+                  passes: 0,
+                  reason: "no_turn_end_observed",
+                  subscribed: `[${host.subscribedEvents.join(",")}]`,
+                },
+                false,
+              );
+          } catch (err) {
+            // The existence check resolves the store root, and a root this
+            // process refuses throws while its argument is being evaluated —
+            // so the never-throw bound belongs around the whole heartbeat, not
+            // around the write inside it. Disposal of a misconfigured runtime
+            // completes; the console line is the trace that the heartbeat
+            // itself did not land. It names the refusal up to the mirrored
+            // error bound every reported message shares, so a long configured
+            // value loses its tail there — the refusal class and the value's
+            // opening always survive, the trailing fix instruction may not.
+            console.warn(
+              `[opencode-self-improvement] auto-capture dispose heartbeat failed (ignored): ${safeErrorMessage(err)}`,
             );
+          }
         }
       };
 

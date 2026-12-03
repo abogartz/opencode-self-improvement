@@ -9,6 +9,35 @@ const publicEngine = new Set([
   "opencode-self-improvement/host",
   "opencode-self-improvement/status",
 ]);
+// A host SDK is a package that only the harness process provides: the plugin
+// or extension interface a host exposes to code it loads, plus the runtime
+// libraries the host injects into that process (its UI layer and AI client
+// packages). Shared code reaches a host only through an adapter, so importing
+// one outside src/adapters/ is a boundary violation, and adopting a harness
+// means adding its SDK here. Membership: every SDK package an adapter
+// imports, the host-SDK inventory in scripts/test-adapter-package.ts, the
+// integration manifests under integration/, and the retired Pi package named
+// in README.pi.md. Matching is by package root: a member or one of its
+// subpaths is that SDK; a package that merely contains a host name is not.
+const hostSdks = new Set([
+  "@opencode/plugin",
+  "@earendil-works/pi-coding-agent",
+  "@earendil-works/pi-ai",
+  "@oh-my-pi/pi-ai",
+  "@oh-my-pi/pi-catalog",
+  "@oh-my-pi/pi-coding-agent",
+  "@mariozechner/pi-coding-agent",
+  "@opentui/core",
+  "@opentui/solid",
+  "solid-js",
+]);
+function isHostSdk(specifier: string): boolean {
+  const pkg = specifier
+    .split("/")
+    .slice(0, specifier.startsWith("@") ? 2 : 1)
+    .join("/");
+  return hostSdks.has(pkg);
+}
 const forwarders = new Set(["src/index.ts", "index.ts", "tui.ts"]);
 // Former translator paths stay forbidden if shared code recreates the old route.
 const legacyAdapters = new Set([
@@ -32,9 +61,9 @@ function isAdapter(target: string): boolean {
 
 function violations(file: string, source: string): string[] {
   const found: string[] = [];
-  const owner = relative(ROOT, file)
-    .replaceAll("\\", "/")
-    .match(/^src\/adapters\/([^/]+)\//)?.[1];
+  const rel = relative(ROOT, file).replaceAll("\\", "/");
+  const owner = rel.match(/^src\/adapters\/([^/]+)\//)?.[1];
+  const adapterTree = rel.startsWith("src/adapters/");
   const tree = parse(source, {
     sourceType: "unambiguous",
     plugins: ["typescript", "jsx"],
@@ -50,7 +79,7 @@ function violations(file: string, source: string): string[] {
           : undefined;
     const reject = () =>
       found.push(
-        `${relative(ROOT, file)}:${node?.loc?.start.line}: unsupported dependency ${specifier ?? "(computed)"}`,
+        `${rel}:${node?.loc?.start.line}: unsupported dependency ${specifier ?? "(computed)"}`,
       );
     if (specifier === undefined) {
       if (owner) reject();
@@ -61,6 +90,14 @@ function violations(file: string, source: string): string[] {
       specifier.startsWith("opencode-self-improvement/")
     ) {
       if (!publicEngine.has(specifier)) reject();
+      return;
+    }
+    if (isHostSdk(specifier)) {
+      if (!adapterTree) {
+        found.push(
+          `${rel}:${node?.loc?.start.line}: host SDK import outside src/adapters ${specifier}`,
+        );
+      }
       return;
     }
     if (
@@ -88,9 +125,7 @@ function violations(file: string, source: string): string[] {
       forwarders.has(target) ||
       forwarders.has(`${target}.ts`)
     ) {
-      found.push(
-        `${relative(ROOT, file)}:${node.loc.start.line}: core imports ${specifier}`,
-      );
+      found.push(`${rel}:${node.loc.start.line}: core imports ${specifier}`);
     }
   }
   function visit(node: any) {
@@ -222,4 +257,142 @@ test("boundary inspection covers values, types, re-exports and lazy dependencies
   expect(
     violations(file, 'const example = "../adapters/opencode/identity.ts";'),
   ).toEqual([]);
+});
+
+const hostSdkImportForms = [
+  'import { Plugin } from "@opencode/plugin/promise/plugin";',
+  'import type { Model } from "@oh-my-pi/pi-ai";',
+  'export * from "@earendil-works/pi-coding-agent";',
+  'export { completeSimple } from "@oh-my-pi/pi-ai";',
+  'const sdk = import("@opencode/plugin");',
+  'const sdk = require("solid-js");',
+  'type Sdk = typeof import("@opentui/solid");',
+  "const sdk = import(`@opentui/core`);",
+  'import "@mariozechner/pi-coding-agent";',
+  'import sdk = require("@oh-my-pi/pi-catalog");',
+];
+
+test("shared source cannot reach a host SDK in any import form", () => {
+  const file = join(SRC, "runtime/setup.ts");
+  for (const source of hostSdkImportForms)
+    expect(violations(file, source), source).toHaveLength(1);
+  expect(
+    violations(
+      file,
+      'import { z } from "zod";\nimport { Plugin } from "@opencode/plugin/tui";',
+    ),
+  ).toEqual([
+    "src/runtime/setup.ts:2: host SDK import outside src/adapters @opencode/plugin/tui",
+  ]);
+});
+
+test("the adapter layer owns every host SDK import", () => {
+  const file = join(SRC, "adapters/opencode/plugin.ts");
+  for (const source of hostSdkImportForms)
+    expect(violations(file, source), source).toEqual([]);
+});
+
+test("shared source contains no host SDK import today", () => {
+  const offenders = [
+    ...new Bun.Glob("**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}").scanSync({
+      cwd: SRC,
+    }),
+  ]
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => !file.startsWith("adapters/"))
+    .flatMap((file) => {
+      const path = join(SRC, file);
+      return violations(path, readFileSync(path, "utf8")).filter((violation) =>
+        violation.includes("host SDK"),
+      );
+    });
+  expect(offenders).toEqual([]);
+});
+
+test("a package that merely contains a host name is not a host SDK", () => {
+  // Community forks and renamed packages are ordinary dependencies: only the
+  // package root decides membership, never a substring or a name prefix.
+  const file = join(SRC, "runtime/setup.ts");
+  for (const source of [
+    'import { fork } from "solid-js-router";',
+    'import { helpers } from "@opencode/plugin-community";',
+    'import type { T } from "@oh-my-pi/pi-ai-utils/types";',
+    'import { theme } from "opentui-themes";',
+  ])
+    expect(violations(file, source), source).toEqual([]);
+});
+
+test("the own-package guard owns opencode-self-improvement specifiers", () => {
+  // `opencode-self-improvement/sdk` carries the host name but is this package,
+  // so it stays an unsupported engine path under the package guard and the
+  // public entry points stay allowed; the guards never double-report.
+  const file = join(SRC, "runtime/setup.ts");
+  expect(violations(file, 'import "opencode-self-improvement/sdk";')).toEqual([
+    "src/runtime/setup.ts:1: unsupported dependency opencode-self-improvement/sdk",
+  ]);
+  expect(violations(file, 'import "opencode-self-improvement/host";')).toEqual(
+    [],
+  );
+});
+
+test("a subpath of a host SDK is the same host SDK", () => {
+  // Deep imports reach the host through its package exports; the package root,
+  // scoped or bare, decides the verdict, not the depth of the path.
+  const file = join(SRC, "runtime/setup.ts");
+  for (const source of [
+    'import { tui } from "@opencode/plugin/tui";',
+    'import { context } from "@opencode/plugin/tui/context";',
+    'import { store } from "solid-js/store";',
+    'import type { Extension } from "@earendil-works/pi-coding-agent/dist/extensions/types";',
+    'import { runner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";',
+  ])
+    expect(violations(file, source), source).toHaveLength(1);
+});
+
+test("every violation message reports one portable path", () => {
+  // Every message site interpolates one normalised relative path, so each
+  // pair below must produce at least one message that contains no backslash
+  // and starts with `src/runtime/nested/setup.ts:`, on every platform.
+  // Pairs are judged one at a time because they can bite on different
+  // platforms. The backslash-named directory is a single file name on macOS
+  // and Linux but a path separator on Windows, so an unnormalised path
+  // there carries a literal backslash even in a local run: the own-package
+  // and host-SDK pairs fail this guard everywhere. A relative specifier is
+  // resolved by string arithmetic, where `..` pops a platform-dependent
+  // number of components from such a name, so whether a traversal reaches
+  // an adapter is not portable and no assertion here may depend on it. The
+  // core-imports pair therefore resolves from the forward-slash file, whose
+  // `../..` lands on the adapter identically on every platform; its
+  // no-backslash check can only bite on Windows, where the raw path
+  // actually differs.
+  const backslashFile = join(ROOT, "src", "runtime\\nested", "setup.ts");
+  const nestedFile = join(ROOT, "src", "runtime", "nested", "setup.ts");
+  const portable = "src/runtime/nested/setup.ts:";
+  const pairs: [string, string][] = [
+    [backslashFile, 'import "opencode-self-improvement/sdk";'],
+    [backslashFile, 'import { Plugin } from "@opencode/plugin";'],
+    [nestedFile, 'import "../../adapters/opencode/identity.ts";'],
+  ];
+  for (const [file, source] of pairs) {
+    const messages = violations(file, source);
+    expect(messages.length, source).toBeGreaterThan(0);
+    for (const message of messages) {
+      expect(message.includes("\\")).toBe(false);
+      expect(message.startsWith(portable), message).toBe(true);
+    }
+  }
+});
+
+test("a computed or empty specifier stays outside the host SDK verdict", () => {
+  // A dynamic load can name anything, and rejecting every computed specifier
+  // would break legitimate lazy loading, so only literal specifiers are
+  // judged, exactly as the other rules judge them.
+  const file = join(SRC, "runtime/setup.ts");
+  for (const source of [
+    "const sdk = import(variable);",
+    'const sdk = require(prefix + "solid-js");',
+    "const sdk = import(`${name}`);",
+    'import("");',
+  ])
+    expect(violations(file, source), source).toEqual([]);
 });
