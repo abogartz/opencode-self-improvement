@@ -29,7 +29,7 @@ import { join } from "node:path";
 import { resetState } from "../../src/core/state.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns } from "../../src/index.ts";
-import { evidenceDir } from "../../src/core/config/paths.ts";
+import { evidenceDir, memoryRootKey } from "../../src/core/config/paths.ts";
 import { guarded } from "../../src/core/hooks.ts";
 import { dateStr } from "../../src/core/time.ts";
 import {
@@ -404,8 +404,8 @@ test("a relative store root is refused before it writes into a checkout", () => 
 // the refused root through the resolver, or the throw it exists to absorb
 // escapes through its own handler. With the key being the raw configured
 // value, the best-effort writer survives the refusal and the counter reports
-// it, mirrored text whole — the guard fits the mirror cap, so the fix
-// instruction survives too.
+// it. The message puts its fixed instruction ahead of the configured value, so
+// the mirror keeps the part an operator can act on whatever the value's length.
 test("the drop receipt stays readable while the store root is refused", () => {
   const previousDir = process.env.OPENCODE_MEMORY_DIR;
   try {
@@ -421,6 +421,68 @@ test("the drop receipt stays readable while the store root is refused", () => {
     );
   } finally {
     process.env.OPENCODE_MEMORY_DIR = previousDir;
+  }
+});
+
+// The same receipt for a value long enough to overflow the mirror. Before the
+// message was ordered instruction-first, this is the case where the receipt
+// reported a refusal with no instruction at all, and the short-value test above
+// could not see it.
+test("the drop receipt keeps the fix instruction for a long refused value", () => {
+  const previousDir = process.env.OPENCODE_MEMORY_DIR;
+  try {
+    process.env.OPENCODE_MEMORY_DIR = `relative-${"y".repeat(300)}`;
+    expect(() => recordSyncBestEffort("auto_capture_start", {})).not.toThrow();
+    const lost = droppedEvidenceWrites();
+    expect(lost?.dropped).toBe(1);
+    const mirrored = String(lost?.lastError);
+    // Capped, and still actionable: the cap trims the value, not the advice.
+    expect(mirrored.length).toBeLessThanOrEqual(200);
+    expect(mirrored).toContain("OPENCODE_MEMORY_DIR must be an absolute path");
+    expect(mirrored).toContain("can create store files inside a checkout.");
+    expect(mirrored).toContain("Refused value:");
+  } finally {
+    process.env.OPENCODE_MEMORY_DIR = previousDir;
+  }
+});
+
+// Two spellings of one path are two keys by design, and the split is shown on
+// writes rather than inferred from the key function. The roots here are absolute
+// so nothing is refused by the guard: they name a path under a regular file, so
+// every write fails identically whichever spelling made it, and the count
+// recorded under one spelling is simply absent under the other.
+test("re-spelling the store root starts a new drop bucket and does not move the old one", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "osi-evwrite-spell-"));
+  const store = join(scratch, "store");
+  mkdirSync(store);
+  const fileRoot = join(scratch, "not-a-directory");
+  writeFileSync(fileRoot, "a file where a store root belongs");
+  const blocked = join(fileRoot, "sub");
+  const previousDir = process.env.OPENCODE_MEMORY_DIR;
+  try {
+    process.env.OPENCODE_MEMORY_DIR = store;
+    const firstEvidence = evidenceDir();
+    process.env.OPENCODE_MEMORY_DIR = `${store}/.`;
+    expect(evidenceDir()).toBe(firstEvidence);
+    expect(memoryRootKey()).not.toBe(store);
+
+    process.env.OPENCODE_MEMORY_DIR = blocked;
+    expect(() => recordSyncBestEffort("auto_capture_start", {})).not.toThrow();
+    expect(droppedEvidenceWrites()?.dropped).toBe(1);
+
+    // Same path, respelled: the loss stays where it was met.
+    process.env.OPENCODE_MEMORY_DIR = `${blocked}/.`;
+    expect(droppedEvidenceWrites()).toBeNull();
+
+    // And a refused value's losses never report against another root's bucket.
+    process.env.OPENCODE_MEMORY_DIR = "refused-relative-spelling-probe";
+    expect(() => recordSyncBestEffort("auto_capture_start", {})).not.toThrow();
+    expect(droppedEvidenceWrites()?.dropped).toBe(1);
+    process.env.OPENCODE_MEMORY_DIR = blocked;
+    expect(droppedEvidenceWrites()?.dropped).toBe(1);
+  } finally {
+    process.env.OPENCODE_MEMORY_DIR = previousDir;
+    removeStore(scratch);
   }
 });
 

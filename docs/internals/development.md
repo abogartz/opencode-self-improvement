@@ -16,6 +16,8 @@ rule stay in the README.
 
 `tsc --noEmit` has no check of its own in CI — it runs inside `lint`, so a green `lint` silently implies a green typecheck.
 
+Which event runs what: a pull request runs every job above — the `windows-latest` legs included; a push to `main` runs `lint`, `test` and `coverage` only, and `workflow_dispatch` is the same set as push. The Windows legs and the pinned-host smoke and adapter legs are held back from the push so that `main` re-runs stay cheap. The comment policy (`lint:comments`) runs only on pull requests: on a push there is no pull request and no base to compare added lines against, so the step is gated to `pull_request` rather than run against an empty diff.
+
 `bun run lint` checks lint rules and TypeScript/TSX formatting, and CI calls the same command. Lint warnings stay advisory; formatting differences fail the check. Markdown commands, prose, JSON data and historical benchmark records are outside the formatter's scope.
 
 The test scripts run files across at most four worker processes with Bun's file isolation. To reproduce an order-dependent failure the way it would appear in one shared process, run `bun test ./test/` or `bun test ./e2e/ --timeout 240000` directly.
