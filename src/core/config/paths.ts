@@ -10,6 +10,12 @@ import { tightenDirectory } from "../permissions.ts";
 // a root this module refuses must still be reportable, so receipt bookkeeping
 // must not re-derive the refused value through memoryRoot(). Two distinct
 // configured values are two stores; unset (or empty) names the default store.
+// The key is the raw value, not a canonical path, and that has a consequence a
+// reader needs before trusting a count: re-spelling the same directory mid-run
+// (`/x/store` then `/x/store/.`) starts a second bucket, so an earlier run's
+// lost writes stop being visible without being forgotten. The split is one-way
+// — a refused value is never absolute, so no drop recorded under one can ever
+// be counted against a working store.
 export function memoryRootKey(): string {
   return process.env.OPENCODE_MEMORY_DIR || "";
 }
@@ -21,8 +27,15 @@ export function memoryRoot({ readOnly = false } = {}): string {
   // including inside a checkout. The coercion of an unset value (the literal
   // string "undefined") is refused here like any other relative path.
   if (configured && !isAbsolute(configured)) {
+    // Order matters: reporting surfaces mirror this text under one shared
+    // length cap, so the variable part — the configured value — goes LAST and
+    // the instruction goes first. Value-in-the-middle puts whatever length the
+    // value happens to have between the clause and its fix instruction, and a
+    // mirror then cuts the instruction instead of the value. The full text
+    // always reaches a caller that throws; a capped mirror keeps the part an
+    // operator can act on and loses only the tail of a name they already hold.
     throw new Error(
-      `OPENCODE_MEMORY_DIR must be an absolute path; got relative value ${JSON.stringify(configured)}. A relative store root resolves against the process working directory and can create store files inside a checkout.`,
+      `OPENCODE_MEMORY_DIR must be an absolute path: a relative store root resolves against the process working directory and can create store files inside a checkout. Refused value: ${JSON.stringify(configured)}`,
     );
   }
   const root = configured || join(homedir(), ".config", "opencode", "memory");
