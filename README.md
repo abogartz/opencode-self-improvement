@@ -12,7 +12,7 @@ Memories are plain files in one directory on your machine rather than state insi
 
 **Before you install.** Auto-capture is on by default and can send conversation content to your configured model. [See what it sends and how to opt out](#auto-capture).
 
-Install in OpenCode (Bun 1.3.0+).
+Install in OpenCode (Bun 1.4.0+).
 
 ```sh
 opencode plugin add opencode-self-improvement

@@ -71,7 +71,7 @@ bun install --cwd integration/oh-my-pi --frozen-lockfile
 bun run test:pi
 ```
 
-The same nine runtime contract scenarios run against the reference harness,
+The same runtime contract scenarios run against the reference harness,
 OpenCode, oh-my-pi and Pi — local scripted-provider behavior, not live
 hosted-provider billing or interactive rendering. Pi does not have oh-my-pi's
 extra-context compaction hook; capture starts only after successful compaction

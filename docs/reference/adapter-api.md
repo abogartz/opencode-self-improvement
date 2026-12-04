@@ -5,8 +5,8 @@ the host contracts needed by an adapter in another package. Import this subpath,
 not the default OpenCode plugin entry point or private `src/` paths. Loading the
 host entry point does not register a production adapter or require its SDK.
 
-This is an experimental public API, available in this source revision but not
-in earlier npm releases. Its contract version is **0.1.0**, independent of the
+This is an experimental public API, available in the published package.
+Its contract version is **0.1.0**, independent of the
 `opencode-self-improvement` package version. There is no separate SDK package.
 Pin the exact engine release tested by your adapter and rerun its tests before
 upgrading. A matching API version is a necessary check, not evidence that an
@@ -64,8 +64,8 @@ Keep the adapter in its own repository and declare the engine in its runtime
 the adapter. The host's own plugin loader must also register/enable the adapter;
 downloading a dependency alone does not activate a plugin.
 
-Until an engine release containing this export is published, test the actual
-package artifact. In the engine checkout:
+A published engine release contains this export. To test a local or unreleased
+build, pack the actual package artifact. In the engine checkout:
 
 ```sh
 bun install --frozen-lockfile
