@@ -92,7 +92,8 @@ independent copies of equivalent helpers; no shared Pi-family implementation
 is required to extract either adapter. Native lifecycle and model/compaction
 bindings remain local as well.
 
-`test/runtime/pi-runtime-contract.test.ts` runs the same eight shared scenarios.
+`test/runtime/pi-runtime-contract.test.ts` runs the shared scenarios registered
+in `test/host/runtime-contract.ts`.
 It uses controlled capture and summary bindings, requiring no live host.
 `integration/pi/` separately compiles against the pinned SDK and exercises actual
 Pi sessions, commands, provider routing, usage, shutdown, compaction, installation,

@@ -5,7 +5,7 @@ trick, and its whole weakness: "how we deploy" and "ship to staging" are the
 same fact with no word in common. This file is what that costs, measured, and
 what you can do about it at write time.
 
-The headline table stays in the README. Full methodology and all store sizes:
+The headline table, full methodology and all store sizes live in
 `bench/recall-results.md`, reproduced with `bun run bench:recall`.
 
 ## Write-time keywords are the answer to paraphrase

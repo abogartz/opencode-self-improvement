@@ -2,8 +2,7 @@
 
 **A starting point, not a finished guide.** This source revision exposes an
 experimental adapter API through `opencode-self-improvement/host` and
-`opencode-self-improvement/status`. The published 0.41.1 package does not contain
-these entry points; use a packed artifact from this revision for experiments.
+`opencode-self-improvement/status`. These entry points ship in the published package.
 See the [external adapter API](adapter-api.md) for installation, exact version
 checks and compatibility limits. This is not a stable external SDK or a complete
 release workflow for independently maintained adapters.

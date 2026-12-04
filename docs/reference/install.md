@@ -14,7 +14,7 @@ opencode plugin add opencode-self-improvement
 opencode plugin update opencode-self-improvement
 ```
 
-Needs Bun 1.3.0 or newer in the opencode build (the tested floor); older Bun
+Needs Bun 1.4.0 or newer in the opencode build (the tested floor); older Bun
 reports a startup warning.
 
 ## How an unpinned entry resolves
