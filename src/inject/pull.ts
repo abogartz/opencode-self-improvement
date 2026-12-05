@@ -8,6 +8,11 @@ import { FRAME, fittingLineIndices } from "./budget.ts";
 import { formatMemory } from "./format.ts";
 import { type UseSignals, argText } from "../recall/relevant.ts";
 import { scoreMemories } from "../recall/score.ts";
+import {
+  certificatesFor,
+  isVerifiedRender,
+  VERIFIED_CAVEAT_BODY,
+} from "../recall/verify.ts";
 
 // The pull block's first line. Exported so a receipt can find the block in
 // the tool-result the host is about to send (src/inject/pull-receipts.ts).
@@ -209,10 +214,12 @@ export async function contextualPull(
   if (!term) return [];
   // Repo-scoped: model-facing reads see the CALLER's repo + global rows —
   // the pull's own sessionID, resolved before the store read.
-  const mems = visibleTo(
-    (await loadAll()).filter(isInjectable),
-    readerFromSid(input.sessionID),
-  );
+  const reader = readerFromSid(input.sessionID);
+  const mems = visibleTo((await loadAll()).filter(isInjectable), reader);
+  // The pull renders rows itself (formatMemory below), bypassing
+  // selectRelevant — so it must run the verified tier here too, or a verified
+  // row surfaces as [unverified] on this channel exactly as it did in run7.
+  const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
   const top = scoreMemories(term, mems, 3, use);
   // Merge the arguments-only search AHEAD of the combined one. The combined query
   // is longer, and a longer query raises the scorer's two-concept gate, so the
@@ -237,9 +244,20 @@ export async function contextualPull(
   if (!merged.length) return [];
   // Held to the injection budget too: three long rows were ~12 KB per call.
   if (typeof output.output !== "string") return [];
-  const lines = merged.map(formatMemory);
+  const verifyRendered = certificatesFor(merged, repoDir);
+  const lines = merged.map((m) => formatMemory(verifyRendered.get(m) ?? m));
   const kept = fittingLineIndices(lines, budget - header.length);
   if (!kept.length) return [];
-  output.output += `\n${[header, ...kept.map((i) => lines[i])].join("\n")}`;
+  // The verified vouch rides the pull tail when a [code-checked] row actually
+  // rode — the same instruction injection puts in its header, so the
+  // "rely on it, do not re-derive" rule reaches the model through the pull too.
+  const verifiedRides = kept.some((i) =>
+    isVerifiedRender(merged[i], verifyRendered),
+  );
+  output.output += `\n${[
+    header,
+    ...kept.map((i) => lines[i]),
+    ...(verifiedRides ? [VERIFIED_CAVEAT_BODY] : []),
+  ].join("\n")}`;
   return kept.map((i) => merged[i]);
 }
