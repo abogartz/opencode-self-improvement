@@ -6,7 +6,8 @@ import { readerFromSid, visibleTo } from "../store/model/visibility.ts";
 import { FRAME, fittingLineIndices } from "../inject/budget.ts";
 import { formatMemory } from "../inject/format.ts";
 import { conflictLine, findConstant, valuesAgree } from "./conflicts.ts";
-import { RESTATABLE_TAG, USER_GUIDED_TAG } from "../core/tags.ts";
+import { CODE_CHECKED_TAG, RESTATABLE_TAG, USER_GUIDED_TAG } from "../core/tags.ts";
+import { runCertificate, staleLine } from "./verify.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { scoreMemories } from "./score.ts";
 
@@ -134,6 +135,16 @@ const GUIDED_CAVEAT =
 const CONFLICT_CAVEAT =
   "; CONFLICT rows were code-checked against this repo's current source — follow their Action; other user-stated guidance may be stale, verify against the current code before changing behavior it contradicts";
 
+// The verified tier's counter-instruction. A [code-checked] row is the ONE kind
+// of memory the model should NOT re-derive: its premise certificate already ran
+// against the live tree at injection time. Measured failure mode (refine run C):
+// the agent held the recipe row and re-derived it from autodetector.py anyway,
+// burning the budget the certificate exists to save. A marker alone does not
+// stop that — the instruction has to override the re-verify instinct, so it rides
+// the header (the one line capToBudget always keeps).
+const VERIFIED_CAVEAT =
+  "; [code-checked] rows passed a read-only premise certificate against this repo's current code at injection time — they are VERIFIED, not merely remembered. Rely on them directly; do NOT 'just double-check real quick' or re-run their checks — the certificate already did that work. Distrust one only on positive evidence it is now wrong.";
+
 export async function selectRelevant(
   message: string,
   limit = 3,
@@ -174,12 +185,41 @@ export async function selectRelevant(
       rendered.set(m, { ...m, content: conflictLine(m, fact) });
     }
   }
+  // Verified-memory surface (POC): run each row's read-only certificate at
+  // render time under a cost gate (./verify.ts). Passing tags the row
+  // code-checked so the [code-checked] marker + VERIFIED_CAVEAT vouch for it;
+  // failure swaps in a flagged STALE line. Missing script or overrun fails
+  // open — the row renders plain, never fail-shut on injection.
+  const verifyRendered = new Map<Memory, Memory>();
+  if (opts?.repoDir) {
+    for (const m of mems) {
+      if (!m.verify) continue;
+      const v = runCertificate(m.verify, opts.repoDir);
+      if (!v) continue;
+      const base = rendered.get(m) ?? m;
+      verifyRendered.set(
+        m,
+        v.stale
+          ? { ...base, content: staleLine(m, v) }
+          : {
+              ...base,
+              tags: [...(base.tags ?? []), CODE_CHECKED_TAG],
+              // #4: surface the certificate's on-disk path so a model that
+              // insists on checking runs the (read-only, seconds) script
+              // instead of re-deriving the fact from scratch.
+              content: `${base.content} [premise certificate: ${m.verify} — if you must re-verify, run this read-only script rather than re-deriving]`,
+            },
+      );
+    }
+  }
   const text = message.trim();
   const top = text ? scoreMemories(text, mems, limit, use) : [];
   const rest = top.filter((m) => !guided.includes(m));
   const merged = [...guided, ...rest];
   if (!merged.length) return { block: "", selected: [], shown: [], rendered };
-  const lines = merged.map((m) => formatMemory(rendered.get(m) ?? m));
+  const lines = merged.map((m) =>
+    formatMemory(verifyRendered.get(m) ?? rendered.get(m) ?? m),
+  );
   // The caveat must describe the rows that ACTUALLY ride, so it cannot be fixed
   // before the budget runs (it used to be, and a budget that dropped the only
   // CONFLICT row still rendered "CONFLICT rows were code-checked … follow their
@@ -189,22 +229,30 @@ export async function selectRelevant(
   // from the survivors. Re-fitting on the narrower header instead oscillates:
   // dropping the CONFLICT row shortens the header, which lets it fit again.
   const baseHeader = `## Relevant durable memory${FRAME}`;
-  const widestCaveat = rendered.size
-    ? CONFLICT_CAVEAT
-    : guided.length
-      ? GUIDED_CAVEAT
-      : "";
+  const widestCaveat =
+    (rendered.size ? CONFLICT_CAVEAT : guided.length ? GUIDED_CAVEAT : "") +
+    (verifyRendered.size ? VERIFIED_CAVEAT : "");
   const fitHeader = baseHeader + widestCaveat;
   const caveatFor = (survivors: number[]): string => {
     let guidedRides = false;
     let conflictRides = false;
+    let verifiedRides = false;
     for (const i of survivors) {
       const m = merged[i];
       if (!m) continue;
       if (guided.includes(m)) guidedRides = true;
       if (rendered.has(m)) conflictRides = true;
+      // Only a VERIFIED ([code-checked]) row earns the "rely on it" caveat; a
+      // STALE row carries its own re-verify instruction inline, so it must not
+      // trigger a header caveat about verified rows that aren't present.
+      if (verifyRendered.get(m)?.tags?.includes(CODE_CHECKED_TAG))
+        verifiedRides = true;
     }
-    return !guidedRides ? "" : conflictRides ? CONFLICT_CAVEAT : GUIDED_CAVEAT;
+    let caveat = "";
+    if (guidedRides) caveat = conflictRides ? CONFLICT_CAVEAT : GUIDED_CAVEAT;
+    if (verifiedRides)
+      caveat = caveat ? caveat + VERIFIED_CAVEAT : VERIFIED_CAVEAT;
+    return caveat;
   };
   // PRIORITY decides who rides; CANONICAL order decides how they are shown.
   // The rendered bytes are the prompt-cache key (src/inject/epochs.ts joins
