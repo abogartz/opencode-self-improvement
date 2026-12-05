@@ -7,7 +7,7 @@ import { FRAME, fittingLineIndices } from "../inject/budget.ts";
 import { formatMemory } from "../inject/format.ts";
 import { conflictLine, findConstant, valuesAgree } from "./conflicts.ts";
 import { CODE_CHECKED_TAG, RESTATABLE_TAG, USER_GUIDED_TAG } from "../core/tags.ts";
-import { runCertificate, staleLine } from "./verify.ts";
+import { certificatesFor, VERIFIED_CAVEAT_BODY } from "./verify.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { scoreMemories } from "./score.ts";
 
@@ -135,15 +135,15 @@ const GUIDED_CAVEAT =
 const CONFLICT_CAVEAT =
   "; CONFLICT rows were code-checked against this repo's current source — follow their Action; other user-stated guidance may be stale, verify against the current code before changing behavior it contradicts";
 
-// The verified tier's counter-instruction. A [code-checked] row is the ONE kind
-// of memory the model should NOT re-derive: its premise certificate already ran
-// against the live tree at injection time. Measured failure mode (refine run C):
-// the agent held the recipe row and re-derived it from autodetector.py anyway,
-// burning the budget the certificate exists to save. A marker alone does not
-// stop that — the instruction has to override the re-verify instinct, so it rides
-// the header (the one line capToBudget always keeps).
-const VERIFIED_CAVEAT =
-  "; [code-checked] rows passed a read-only premise certificate against this repo's current code at injection time — they are VERIFIED, not merely remembered. Rely on them directly; do NOT 'just double-check real quick' or re-run their checks — the certificate already did that work. Distrust one only on positive evidence it is now wrong.";
+// The verified tier's counter-instruction. The body is shared (./verify.ts) so
+// the recall and pull paths carry the same vouch, not just injection. A
+// [code-checked] row is the ONE kind of memory the model should NOT re-derive:
+// its premise certificate already ran against the live tree. Measured failure
+// mode (refine run C): the agent held the recipe row and re-derived it from
+// autodetector.py anyway, burning the budget the certificate exists to save. A
+// marker alone does not stop that — the instruction has to override the re-verify
+// instinct, so it rides the header (the one line capToBudget always keeps).
+const VERIFIED_CAVEAT = "; " + VERIFIED_CAVEAT_BODY;
 
 export async function selectRelevant(
   message: string,
@@ -185,33 +185,20 @@ export async function selectRelevant(
       rendered.set(m, { ...m, content: conflictLine(m, fact) });
     }
   }
-  // Verified-memory surface (POC): run each row's read-only certificate at
-  // render time under a cost gate (./verify.ts). Passing tags the row
-  // code-checked so the [code-checked] marker + VERIFIED_CAVEAT vouch for it;
-  // failure swaps in a flagged STALE line. Missing script or overrun fails
-  // open — the row renders plain, never fail-shut on injection.
-  const verifyRendered = new Map<Memory, Memory>();
-  if (opts?.repoDir) {
-    for (const m of mems) {
-      if (!m.verify) continue;
-      const v = runCertificate(m.verify, opts.repoDir);
-      if (!v) continue;
-      const base = rendered.get(m) ?? m;
-      verifyRendered.set(
-        m,
-        v.stale
-          ? { ...base, content: staleLine(m, v) }
-          : {
-              ...base,
-              tags: [...(base.tags ?? []), CODE_CHECKED_TAG],
-              // #4: surface the certificate's on-disk path so a model that
-              // insists on checking runs the (read-only, seconds) script
-              // instead of re-deriving the fact from scratch.
-              content: `${base.content} [premise certificate: ${m.verify} — if you must re-verify, run this read-only script rather than re-deriving]`,
-            },
-      );
-    }
-  }
+  // Verified-memory surface: run each row's read-only certificate at render
+  // time under a cost gate (./verify.ts, via certificatesFor — the same helper
+  // the recall tool and the contextual pull call, so a verified row is vouched
+  // for on every channel). Passing tags the row code-checked so the
+  // [code-checked] marker + VERIFIED_CAVEAT vouch for it; failure swaps in a
+  // flagged STALE line. Missing script or overrun fails open — the row renders
+  // plain, never fail-shut on injection. `baseOf` composes with the contradiction
+  // surface above, so a row that is both conflict-rendered and verified upgrades
+  // the conflict copy rather than the stored original.
+  const verifyRendered = certificatesFor(
+    mems,
+    opts?.repoDir,
+    (m) => rendered.get(m) ?? m,
+  );
   const text = message.trim();
   const top = text ? scoreMemories(text, mems, limit, use) : [];
   const rest = top.filter((m) => !guided.includes(m));
