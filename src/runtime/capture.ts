@@ -4,6 +4,7 @@ import type {
   CompactCapture,
   CaptureTranscript,
   MemoryCaptureHost,
+  TurnCapture,
 } from "../host/capture.ts";
 import { existsSync } from "node:fs";
 import {
@@ -166,6 +167,7 @@ export function configureAutoCapture(
   { instanceDir, gateContext, guarded, onGuidedPromoted }: CaptureDependencies,
 ) {
   let onCompactCapture: CompactCapture | undefined;
+  let onTurnCapture: TurnCapture | undefined;
   let captureCleanup: (() => Promise<void>) | undefined;
   if (options.autoCapture !== false) {
     const captureModelOpt = options.captureModel;
@@ -189,6 +191,16 @@ export function configureAutoCapture(
     // capture instead of re-reading the whole session every time.
     const captureOnSignal = options.captureOnSignal === true;
     const captureDelta = options.captureDelta === true;
+    // Turn-cadence trigger (headless benchmarking): fire a capture pass
+    // every N model requests per session. Absent / 0 / invalid = off. A
+    // headless run delivers its single turn-end event only at process exit,
+    // where the pass is cut off before it finishes - this cadence is what
+    // makes auto-capture observable mid-run.
+    const turnCadenceRaw = Number(options.captureEveryNTurns);
+    const captureEveryNTurns =
+      Number.isSafeInteger(turnCadenceRaw) && turnCadenceRaw > 0
+        ? turnCadenceRaw
+        : 0;
     const modelRef = omitted ? null : parseModelRef(captureModelOpt);
     if (!omitted && !modelRef) {
       // Invalid explicit model: skip registering the whole subscription
@@ -226,7 +238,7 @@ export function configureAutoCapture(
       };
       async function runPass(
         sid: string,
-        trigger: "idle" | "compaction",
+        trigger: "idle" | "compaction" | "turn",
         gate: GateContext,
         messages?: CaptureTranscript,
       ): Promise<void> {
@@ -291,7 +303,7 @@ export function configureAutoCapture(
           if (!(error instanceof CaptureRequestError)) {
             if (trigger === "compaction") throw error;
             console.warn(
-              `[opencode-self-improvement] auto-capture (idle) hook failed (ignored): ${safeErrorMessage(error)}`,
+              `[opencode-self-improvement] auto-capture (${trigger}) hook failed (ignored): ${safeErrorMessage(error)}`,
             );
           }
         } finally {
@@ -353,7 +365,7 @@ export function configureAutoCapture(
       async function captureSession(
         sid: string,
         seeded: string,
-        trigger: "idle" | "compaction",
+        trigger: "idle" | "compaction" | "turn",
         seededMsgs: CaptureTranscript | undefined,
         // Frozen before the first await so a session move cannot re-stamp receipts.
         gate: GateContext,
@@ -1290,6 +1302,42 @@ export function configureAutoCapture(
           );
         };
       }
+
+      // Turn-cadence trigger: one capture pass every `captureEveryNTurns`
+      // model requests for a session. The usage hook ticks this seam once
+      // per model request. No time cooldown: the counter IS the cadence
+      // (that is the knob under measurement). The one guard is per-session:
+      // a pass in flight suppresses further ticks for that session, which
+      // also absorbs the capture's own generateText usage events, so a pass
+      // can never schedule its own successor.
+      if (captureEveryNTurns > 0) {
+        const turnCounts = new Map<string, number>();
+        const turnInFlight = new Set<string>();
+        onTurnCapture = (sid) => {
+          if (controller.signal.aborted) return;
+          if (turnInFlight.has(sid)) return;
+          const next = (turnCounts.get(sid) ?? 0) + 1;
+          // Sessions churn and a long-lived process must not grow one entry
+          // per session forever; oldest-inserted go first (the cooldown's
+          // rule).
+          if (turnCounts.size > 2000) {
+            for (const k of [...turnCounts.keys()].slice(0, 1000))
+              turnCounts.delete(k);
+          }
+          turnCounts.set(sid, next);
+          if (next % captureEveryNTurns !== 0) return;
+          turnInFlight.add(sid);
+          // Same sync freeze as the other triggers: the gate context is
+          // resolved before the first await, so a session move mid-pass
+          // cannot re-stamp receipts.
+          const opGate = bindCapture(sid);
+          return track(
+            runPass(sid, "turn", opGate).finally(() =>
+              turnInFlight.delete(sid),
+            ),
+          );
+        };
+      }
     }
   } else if (options.captureOnCompact === true) {
     // autoCapture is the master switch, so an explicit false wins over a
@@ -1298,5 +1346,5 @@ export function configureAutoCapture(
       "[opencode-self-improvement] captureOnCompact is on but autoCapture is false; compaction capture stays disabled (autoCapture is the master switch).",
     );
   }
-  return { onCompactCapture, cleanup: captureCleanup };
+  return { onCompactCapture, onTurnCapture, cleanup: captureCleanup };
 }

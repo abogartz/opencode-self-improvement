@@ -1,6 +1,6 @@
 // Shared lifecycle policy. The host supplies normalized events and delivery
 // callbacks; setup owns the returned registration and compaction capture.
-import type { CompactCapture } from "../host/capture.ts";
+import type { CompactCapture, TurnCapture } from "../host/capture.ts";
 import { randomBytes } from "node:crypto";
 import type { MemoryLifecycleHost } from "../host/lifecycle.ts";
 import type { guarded as Guarded } from "../core/hooks.ts";
@@ -70,6 +70,8 @@ interface HookDependencies {
   /** Which tool results may carry a pull and what they search. */
   pullScope: PullScope;
   getCompactCapture: () => CompactCapture | undefined;
+  /** Per-model-request tick for the turn-cadence capture trigger. */
+  getTurnCapture: () => TurnCapture | undefined;
 }
 
 // Counts only: a lost pull names its tool and how many rows, never the rows'
@@ -106,6 +108,7 @@ export async function registerHooks(
     flushStatus,
     pullScope = PULL_SHIPPED,
     getCompactCapture,
+    getTurnCapture,
   }: HookDependencies,
 ) {
   // Pulls placed on a tool result, waiting for the request that carries them.
@@ -339,6 +342,12 @@ export async function registerHooks(
     usage: async (usage) => {
       const { sessionID } = usage;
       sessions.touch(sessionID);
+      // Turn-cadence capture tick: one call per model request. Counting,
+      // cadence, and the feedback guard live in configureAutoCapture; the
+      // pass is fire-and-forget (tracked for disposal, outcomes recorded
+      // inside runPass), so this never blocks usage accounting.
+      const onTurn = getTurnCapture();
+      if (onTurn && sessionID) void onTurn(sessionID)?.catch(() => {});
       const measured = foldUsage(usage, new Date().toISOString());
       measuredTurns.set(sessionID, measured);
       await recordBestEffort(
