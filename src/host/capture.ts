@@ -15,6 +15,9 @@ export type CompactCapture = (
   transcript: CaptureTranscript | undefined,
 ) => Promise<void> | undefined;
 
+/** One tick per model request; a pass fires every N ticks for a session. */
+export type TurnCapture = (sessionID: string) => Promise<void> | undefined;
+
 export interface CaptureTurnEnd {
   /** Missing identity is observable, but must never start capture. */
   readonly sessionID?: string;
