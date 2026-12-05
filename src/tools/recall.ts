@@ -19,6 +19,11 @@ import { RecallArgs, validated } from "./schema.ts";
 import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
+import {
+  certificatesFor,
+  isVerifiedRender,
+  VERIFIED_CAVEAT_BODY,
+} from "../recall/verify.ts";
 
 function scoreMemory(m: Memory, q: string): number {
   // Same indexed fields as the injection scorer: a row recalled by one of
@@ -43,6 +48,11 @@ export const register: ToolRegister = (editor, deps) => {
       async execute(args, context): Promise<{ content: string }> {
         const { sid, call } = toolIds(context);
         const reader = readerFromSid(sid);
+        // The recall path renders rows itself (formatMemory below), bypassing
+        // selectRelevant — so it must run the verified tier here too, or a
+        // verified row surfaces as [unverified] exactly as it did in run7.
+        const repoDir =
+          reader.kind === "repo" ? reader.scope.path : undefined;
         let results = (await loadAll())
           .filter(isInjectable)
           .filter((m) => isVisibleTo(m, reader));
@@ -110,7 +120,10 @@ export const register: ToolRegister = (editor, deps) => {
           );
         }
         if (args.query) await noteHits("recall", sid, limited, args.query);
-        const lines = limited.map(formatMemory);
+        const verifyRendered = certificatesFor(limited, repoDir);
+        const lines = limited.map((m) =>
+          formatMemory(verifyRendered.get(m) ?? m),
+        );
         // A kept group is named after the rows it describes, numbered to match
         // the list above. Resolved by object identity rather than by position
         // arithmetic: the group carries the same objects the window holds.
@@ -126,8 +139,17 @@ export const register: ToolRegister = (editor, deps) => {
               ),
             );
         }
+        // The verified vouch rides the recall tail when a [code-checked] row is
+        // actually in the window — the same instruction injection puts in its
+        // header, so the "rely on it, do not re-derive" rule reaches the model
+        // through this channel too.
+        const verifiedRides = limited.some((m) =>
+          isVerifiedRender(m, verifyRendered),
+        );
         return {
-          content: `Found ${results.length} (${total} total)\n\n${lines.join("\n")}`,
+          content: `Found ${results.length} (${total} total)\n\n${lines.join("\n")}${
+            verifiedRides ? `\n\n${VERIFIED_CAVEAT_BODY}` : ""
+          }`,
         };
       },
     }),
