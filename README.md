@@ -31,6 +31,8 @@ To seed your repo's build, test, lint, and typecheck commands, run `/repo-init` 
 
 ## What memory is worth, measured
 
+The full story is in [Notes, not orders: what the memory benchmark proved](docs/what-this-proved.md) — twenty-four runs on one real Django bug, and the one habit that decides whether memory makes your agent faster or walls it. The plugin now writes notes by default: it records what was observed, and leaves the conclusion to the reader.
+
 A remembered fact let a later session complete a task it otherwise failed. The benchmark used one local model and a leak-checked fixture that kept the answer out of the files available to the agent. [Transport benchmark record](https://github.com/abogartz/opencode-self-improvement/issues/391)
 
 **The metric.** `work = session generation + capture generation`, with cache read and cache write reported separately and never folded into a total. Capture is a separate model call after the turn, outside the session's usage. [Reuse benchmark](https://github.com/abogartz/opencode-self-improvement/issues/385) · [Metric correction](https://github.com/abogartz/opencode-self-improvement/issues/392)
