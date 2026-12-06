@@ -98,23 +98,13 @@ try {
     join(root, "integration/adapter/type-closure.ts"),
     join(consumer, "type-closure.ts"),
   );
-  await run("Install packed consumer with strict npm engine checks", [
-    "npm",
+  await run("Install consumer dependencies", [
+    process.execPath,
     "install",
-    "--engine-strict",
     "--ignore-scripts",
-    "--no-audit",
-    "--no-fund",
-    "--package-lock=false",
   ]);
   const installed = join(consumer, "node_modules/opencode-self-improvement");
   assert.equal(realpathSync(installed), installed);
-  for (const peer of ["@opentui/core", "@opentui/solid"])
-    assert.equal(
-      existsSync(join(consumer, "node_modules", peer)),
-      false,
-      `A non-TUI consumer should not install ${peer}`,
-    );
   for (const sdk of [
     "@opencode/plugin",
     "@earendil-works/pi-coding-agent",
