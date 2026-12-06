@@ -44,6 +44,8 @@ export function memoryOptions(
   // numeric string is accepted, as everywhere else), and a boolean here
   // would coerce to one - Number(true) === 1, the most aggressive cadence -
   // without an error.
+  // Absent, the key is left alone: the shared parse (src/runtime/capture.ts)
+  // defaults it on at 5, so every adapter gets the same default.
   const cadence = options.captureEveryNTurns;
   if (cadence !== undefined) {
     const value =

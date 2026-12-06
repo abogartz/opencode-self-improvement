@@ -192,27 +192,31 @@ export function configureAutoCapture(
     // capture instead of re-reading the whole session every time.
     const captureOnSignal = options.captureOnSignal === true;
     const captureDelta = options.captureDelta === true;
-    // Turn-cadence trigger (headless benchmarking): fire a capture pass
-    // every N usage receipts that are new to the session's accounting, per
-    // session. Absent / 0 / invalid = off. A headless run delivers its
-    // single turn-end event only at process exit, where the pass is cut off
-    // before it finishes - this cadence is what makes auto-capture
-    // observable mid-run.
+    // Turn-cadence trigger: fire a capture pass every N usage receipts
+    // that are new to the session's accounting, per session. Default on at
+    // 5, the cadence the knob was benchmarked at, so auto-capture is
+    // observable mid-run; a headless run delivers its single turn-end
+    // event only at process exit, where the pass is cut off before it
+    // finishes. An explicit 0 stays the off switch.
     const turnCadenceRaw = options.captureEveryNTurns;
     // A positive integer or nothing. Booleans are excluded on purpose:
     // Number(true) is 1, the most aggressive cadence there is, and a typo
     // must not buy it. A numeric string is accepted like every other
-    // numeric option; everything else fails closed to off, and one warning
-    // keeps a typo visible instead of silent.
+    // numeric option. An explicit invalid value still fails closed to off
+    // with one warning - a visible off, like an explicit 0 - and never
+    // substitutes the default silently, the captureModel rule above:
+    // guessing what the user typed is worse than the tax it replaces.
     const turnCadenceValue =
       typeof turnCadenceRaw === "number" ||
       (typeof turnCadenceRaw === "string" && turnCadenceRaw.trim() !== "")
         ? Number(turnCadenceRaw)
         : Number.NaN;
     const captureEveryNTurns =
-      Number.isSafeInteger(turnCadenceValue) && turnCadenceValue > 0
-        ? turnCadenceValue
-        : 0;
+      turnCadenceRaw === undefined
+        ? 5
+        : Number.isSafeInteger(turnCadenceValue) && turnCadenceValue > 0
+          ? turnCadenceValue
+          : 0;
     if (
       turnCadenceRaw !== undefined &&
       turnCadenceRaw !== 0 &&

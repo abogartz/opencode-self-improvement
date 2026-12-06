@@ -50,4 +50,9 @@ test("a cadence option must be a positive integer, not a boolean or a word", () 
   expect(memoryOptions().captureEveryNTurns).toBe(5);
   writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":"5"}');
   expect(memoryOptions().captureEveryNTurns).toBe("5");
+  // Absent stays absent at the config layer: the shared parse
+  // (src/runtime/capture.ts) defaults it on at 5, so every adapter
+  // gets the same default.
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, "{}");
+  expect(memoryOptions().captureEveryNTurns).toBeUndefined();
 });

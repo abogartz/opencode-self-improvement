@@ -5,7 +5,7 @@
 // the containment: a throw from the trigger cannot reach the host's event
 // subscription, which opencode awaits inside its own loop.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resetCaptureCursors } from "../../src/capture/policy.ts";
@@ -30,6 +30,7 @@ import {
   configureAutoCapture,
   resetCaptureCooldowns,
 } from "../../src/runtime/capture.ts";
+import { removeStore } from "../helpers/remove-store.ts";
 
 const FACT = "The nightly archive job keeps fourteen days of tarballs.";
 const transcript: CaptureTranscript = [
@@ -58,7 +59,12 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.OPENCODE_MEMORY_DIR;
   delete process.env.OPENCODE_COMMANDS_DIR;
-  rmSync(root, { recursive: true, force: true });
+  // The store lock is a SQLite connection, and a connection is an open
+  // file; Windows refuses to delete a directory that holds one (EBUSY).
+  // removeStore closes this process's lock handles first and retries
+  // while a handle drains - the same teardown the sibling capture tests
+  // use.
+  removeStore(root);
 });
 
 function cadenceFixture(cadence: unknown) {
@@ -87,7 +93,9 @@ function cadenceFixture(cadence: unknown) {
   session("writer").sawEngagement = true;
   const capture = configureAutoCapture(
     host,
-    { captureEveryNTurns: cadence },
+    // undefined means the key is absent, which is what production sees
+    // for an unconfigured user; the parse defaults that to on at 5.
+    cadence === undefined ? {} : { captureEveryNTurns: cadence },
     { instanceDir: dir, gateContext: identity.gateContext, guarded },
   );
   return { capture, calls };
@@ -175,9 +183,11 @@ test("each session counts on its own", async () => {
   }
 });
 
-test("a boolean, a word, or a fraction never turns the cadence on", () => {
+test("a boolean, a word, or a fraction never turns the cadence on, and never falls back to the default", () => {
   // Number(true) is 1, the most aggressive cadence there is; a typo must
-  // not buy it, and the failure must not be silent.
+  // not buy it, and the failure must not be silent. Under default-on, an
+  // explicit invalid value still goes off: a visible off like an explicit
+  // 0, never a silent substitution of the default of 5.
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   try {
     const bad = [true, false, "abc", "", 2.5, -1, null, {}, []];
@@ -201,8 +211,36 @@ test("a positive integer or a numeric string turns the cadence on", () => {
   expect(b.capture.onTurnCapture).toBeDefined();
 });
 
+test("an absent cadence defaults on at 5, the bench cadence", async () => {
+  // The owner set the absent case to the benchmarked cadence; the
+  // decision is recorded in the pull description, the contract is here.
+  const f = cadenceFixture(undefined);
+  try {
+    expect(f.capture.onTurnCapture).toBeDefined();
+    const snapshot = (input: number): SessionUsage => ({
+      sessionID: "writer",
+      cumulative: true,
+      input,
+      read: 0,
+      write: 0,
+      output: 1,
+    });
+    // The first four new receipts count; at the default cadence 5 no pass.
+    for (let i = 1; i <= 4; i++)
+      await f.capture.onTurnCapture?.("writer", snapshot(10 + i));
+    expect(f.calls).toHaveLength(0);
+    // The fifth fires.
+    await f.capture.onTurnCapture?.("writer", snapshot(20));
+    expect(f.calls).toHaveLength(1);
+  } finally {
+    await f.capture.cleanup?.();
+  }
+});
+
 test("an explicit zero cadence stays off without a warning", () => {
   const warn = spyOn(console, "warn").mockImplementation(() => {});
+  // The owner's note changes what absent means, not what an explicit 0
+  // means: 0 stays the off switch.
   try {
     const f = cadenceFixture(0);
     expect(f.capture.onTurnCapture).toBeUndefined();

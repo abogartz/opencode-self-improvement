@@ -191,6 +191,14 @@ describe("Pi native normalization", () => {
       memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" })
         .captureEveryNTurns,
     ).toBe(5);
+    // Absent stays absent at the config layer: the shared parse
+    // (src/runtime/capture.ts) defaults it on at 5, so every adapter
+    // gets the same default.
+    await Bun.write(file, JSON.stringify({}));
+    expect(
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" })
+        .captureEveryNTurns,
+    ).toBeUndefined();
     // Leave the file as the configuration test above left it.
     await Bun.write(
       file,
