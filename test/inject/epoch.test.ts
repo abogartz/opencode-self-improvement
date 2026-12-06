@@ -823,7 +823,8 @@ describe("epoch freeze (cache-safe injection)", () => {
   ] as const)(
     "%s correction still refreshes the next request",
     async (mode) => {
-      const old = "The widget deployment uses the blue release lane for staging.";
+      const old =
+        "The widget deployment uses the blue release lane for staging.";
       const correction =
         "The widget deployment uses the green release lane for staging." +
         (mode === "budget"
