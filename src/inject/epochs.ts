@@ -531,12 +531,17 @@ export function createInjectionEpochs({
       );
       // Rows THIS session retired after the freeze that were ACTIVE in the
       // frozen bytes: the row existed when these bytes froze (row.ts <=
-      // cached.at) and its successor is one the session itself wrote after
-      // the freeze (succ ∈ extra). The session's own curation is information
-      // it already has — it performed the update and saw the result — so the
-      // counterfactuals below restore these rows to their pre-update state
-      // instead of letting the retired open set move the epoch and bust the
-      // prefix. Four bounds keep this from over-reaching:
+      // cached.at) and the supersession chain from it is the session's own —
+      // it ends at a row the session itself wrote after the freeze and kept
+      // (in `extra`), passing only through rows THIS session wrote after the
+      // freeze. A chained own-update (A retired to B, B refined to C) ends
+      // at C: B is superseded and absent from `extra`, so a direct-successor
+      // check would miss it and the second update would move the epoch. The
+      // session's own curation is information it already has — it performed
+      // the updates and saw the results — so the counterfactuals below
+      // restore these rows to their pre-update state instead of letting the
+      // retired open set move the epoch and bust the prefix. Four bounds
+      // keep this from over-reaching:
       //  - the timestamp bound excludes the session's OWN post-freeze rows
       //    (written then retired — those are dropped whole via `extra`, never
       //    resurrected; that is what broke a held two-step correction chain);
@@ -545,14 +550,32 @@ export function createInjectionEpochs({
       //    edited/redacted successor or a moved frontier therefore still busts
       //    instead of being absorbed here;
       //  - stillUsable keeps opt-out (no-cache-freeze) rows busting;
-      //  - a successor outside `extra` (another session's write) is not
-      //    absorbed, so foreign supersessions still move.
+      //  - the chain walk fails on any link the session did not write after
+      //    the freeze, so a foreign supersession anywhere in the chain still
+      //    moves the epoch.
+      const byTs = new Map(store.map((row) => [row.ts, row]));
+      // Does the supersession chain from `first` end at one of THIS session's
+      // own kept rows (in `extra`)? Every link after the retired row must be
+      // a post-freeze row the session itself wrote; a foreign row, a link the
+      // session did not write after the freeze, or a cycle fails the walk.
+      const ownChainEnds = (first: string): boolean => {
+        const seen = new Set<string>();
+        let ts: string | undefined = first;
+        while (ts !== undefined && !extra.has(ts)) {
+          if (seen.has(ts)) return false;
+          seen.add(ts);
+          const link = byTs.get(ts);
+          if (!link || !mine.has(ts) || link.ts <= cached.at) return false;
+          ts = link.superseded_by;
+        }
+        return ts !== undefined && extra.has(ts);
+      };
       const sessionSuperseded = new Set<string>();
       for (const row of store) {
         const succ = row.superseded_by;
         if (
           succ &&
-          extra.has(succ) &&
+          ownChainEnds(succ) &&
           row.ts <= cached.at &&
           !cached.ridingRows.has(row.ts) &&
           stillUsable({ ...row, superseded_by: undefined })
@@ -617,7 +640,7 @@ export function createInjectionEpochs({
             return;
           }
         }
-      } else if (extra.size || sessionSuperseded.size) {
+      } else if (extra.size) {
         // Counterfactual = the injectable set as it stood at the freeze: drop
         // the session's post-freeze additions, restore the rows it superseded
         // (its own curation is information it already has), keep everything

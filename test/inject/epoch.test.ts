@@ -897,6 +897,47 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(fresh).not.toContain(old);
   });
 
+  test("a chained own-update is absorbed; a fresh session sees the final refinement", async () => {
+    // Absorption checked the DIRECT successor only, so a session that
+    // refined a row it had just refined (A -> B -> C) moved the epoch on
+    // the second update: B is superseded, absent from `extra`, and A's
+    // chain no longer ended at an own row. The walk resolves the chain —
+    // every link is a post-freeze row the session itself wrote, ending at
+    // C, which the session kept. Own-updates fire no recompute, one step
+    // or two.
+    const old = "The local warehouse catalog labels are printed on cardstock.";
+    const refined =
+      "The widget deployment uses the green release lane for staging.";
+    const final =
+      "The widget deployment uses the green release lane for staging builds.";
+    const prompt =
+      "Which release lane does the widget deployment use for staging?";
+    const sid = "ses-update-chain";
+    const originalTs = seed("pattern", "deploy", old);
+    const loaded = await loadPlugin(liveRoot);
+    const before = await deliveredBlock(loaded, sid, prompt);
+    expect(before).not.toContain(old); // non-riding: never entered the block
+    const frozen = await deliveredSystem(loaded, sid);
+    const b = await updateDeployment(loaded, sid, originalTs, refined);
+    expect(await deliveredSystem(loaded, sid)).toBe(frozen);
+    await updateDeployment(loaded, sid, b, final);
+    // The second own-update absorbs too: the chain from the frozen row ends
+    // at the session's own kept row, not at the superseded middle one.
+    expect(await deliveredSystem(loaded, sid)).toBe(frozen);
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
+    // A fresh session builds from the current store: the final refinement,
+    // with both retired rows gone — the correction compounds at the next
+    // session.
+    const fresh = await deliveredBlock(
+      loaded,
+      "ses-update-chain-fresh",
+      prompt,
+    );
+    expect(fresh).toContain(final);
+    expect(fresh).not.toContain(old);
+    expect(fresh).not.toContain(refined);
+  });
+
   test("retiring a riding row without a verified replacement still busts", async () => {
     seed("pattern", "build", "Run the build with make all from the repo root.");
     const loaded = await loadPlugin(liveRoot);
