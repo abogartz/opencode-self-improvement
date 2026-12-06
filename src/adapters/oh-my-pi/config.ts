@@ -40,5 +40,20 @@ export function memoryOptions(
     if (options[key] !== undefined && typeof options[key] !== "boolean")
       throw new Error(`${host.name} memory option ${key} must be boolean`);
   }
+  // captureEveryNTurns is not a boolean: it must be a positive integer (a
+  // numeric string is accepted, as everywhere else), and a boolean here
+  // would coerce to one - Number(true) === 1, the most aggressive cadence -
+  // without an error.
+  const cadence = options.captureEveryNTurns;
+  if (cadence !== undefined) {
+    const value =
+      typeof cadence === "number" || typeof cadence === "string"
+        ? Number(cadence)
+        : Number.NaN;
+    if (!Number.isSafeInteger(value) || value <= 0)
+      throw new Error(
+        `${host.name} memory option captureEveryNTurns must be a positive integer`,
+      );
+  }
   return options;
 }

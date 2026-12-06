@@ -176,6 +176,28 @@ describe("Pi native normalization", () => {
     ).toBe(44);
   });
 
+  test("a cadence option is validated like the boolean options", async () => {
+    const file = `${store.memoryDir}/pi.json`;
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: true }));
+    expect(() =>
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" }),
+    ).toThrow("captureEveryNTurns must be a positive integer");
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: "abc" }));
+    expect(() =>
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" }),
+    ).toThrow("captureEveryNTurns must be a positive integer");
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: 5 }));
+    expect(
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" })
+        .captureEveryNTurns,
+    ).toBe(5);
+    // Leave the file as the configuration test above left it.
+    await Bun.write(
+      file,
+      JSON.stringify({ autoCapture: false, injectBudget: 33 }),
+    );
+  });
+
   test("native find participates in the shared search evidence contract", async () => {
     const d = await piRuntimeDriver({
       directory: store.root,

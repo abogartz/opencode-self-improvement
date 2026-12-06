@@ -342,12 +342,25 @@ export async function registerHooks(
     usage: async (usage) => {
       const { sessionID } = usage;
       sessions.touch(sessionID);
-      // Turn-cadence capture tick: one call per model request. Counting,
-      // cadence, and the feedback guard live in configureAutoCapture; the
-      // pass is fire-and-forget (tracked for disposal, outcomes recorded
-      // inside runPass), so this never blocks usage accounting.
+      // Turn-cadence capture tick. Which receipt a tick represents is
+      // adapter-dependent, and whether a receipt counts at all is decided
+      // inside configureAutoCapture: a re-emitted cumulative snapshot or a
+      // repeated message receipt does not advance the cadence. Counting,
+      // cadence, and the in-flight guard live there; the pass is
+      // fire-and-forget (tracked for disposal, outcomes recorded inside
+      // runPass). The try/catch is this call site's containment: opencode
+      // awaits the usage hook inside its event subscription loop, and a
+      // throw that escapes ends usage accounting for the process's life,
+      // so a synchronous throw from the trigger must not get out.
       const onTurn = getTurnCapture();
-      if (onTurn && sessionID) void onTurn(sessionID)?.catch(() => {});
+      if (onTurn && sessionID) {
+        try {
+          void onTurn(sessionID, usage)?.catch(() => {});
+        } catch {
+          // The cadence trigger is optional work; the accounting below
+          // runs whether or not the trigger could start a pass.
+        }
+      }
       const measured = foldUsage(usage, new Date().toISOString());
       measuredTurns.set(sessionID, measured);
       await recordBestEffort(

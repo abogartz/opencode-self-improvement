@@ -1,5 +1,6 @@
 import type { SessionModelRef } from "../capture/session-model.ts";
 import type { CaptureLifetime } from "./capture-lifetime.ts";
+import type { SessionUsage } from "./observations.ts";
 
 /** Public conversation text only; a blank slot preserves the transcript cursor. */
 export interface CaptureMessage {
@@ -15,8 +16,18 @@ export type CompactCapture = (
   transcript: CaptureTranscript | undefined,
 ) => Promise<void> | undefined;
 
-/** One tick per model request; a pass fires every N ticks for a session. */
-export type TurnCapture = (sessionID: string) => Promise<void> | undefined;
+/**
+ * One cadence tick per usage receipt that is new to the session's
+ * accounting (the freshness rule lives in configureAutoCapture); a pass
+ * fires every N ticks for a session. The receipt behind a tick is
+ * adapter-dependent: opencode delivers one per assistant message and per
+ * session-total update, pi/oh-my-pi one per lifecycle report whose session
+ * total has grown.
+ */
+export type TurnCapture = (
+  sessionID: string,
+  usage: SessionUsage,
+) => Promise<void> | undefined;
 
 export interface CaptureTurnEnd {
   /** Missing identity is observable, but must never start capture. */

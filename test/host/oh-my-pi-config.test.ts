@@ -35,3 +35,19 @@ test("an explicit configuration path must exist and contain an options object", 
   writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"autoCapture":"false"}');
   expect(() => memoryOptions()).toThrow("must be boolean");
 });
+
+test("a cadence option must be a positive integer, not a boolean or a word", () => {
+  process.env.OMP_MEMORY_CONFIG = join(store.root, "cadence.json");
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":true}');
+  expect(() => memoryOptions()).toThrow(
+    "captureEveryNTurns must be a positive integer",
+  );
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":"abc"}');
+  expect(() => memoryOptions()).toThrow(
+    "captureEveryNTurns must be a positive integer",
+  );
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":5}');
+  expect(memoryOptions().captureEveryNTurns).toBe(5);
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":"5"}');
+  expect(memoryOptions().captureEveryNTurns).toBe("5");
+});
