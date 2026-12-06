@@ -32,6 +32,7 @@ is the map. A new document anywhere under `docs/` must gain a line below —
 
 ## How it works, and what the measurements say
 
+- [Notes, not orders: what the memory benchmark proved](what-this-proved.md) — users and maintainers: twenty-four runs on one real Django bug, and the difference between a memory that compounds and a memory that walls.
 - [Auto-capture: what the evidence covers](internals/auto-capture-evidence.md) —
   maintainers: separates the three claims people confuse — the event fires,
   the write survives, the live store agrees.
