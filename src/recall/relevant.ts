@@ -6,7 +6,11 @@ import { readerFromSid, visibleTo } from "../store/model/visibility.ts";
 import { FRAME, fittingLineIndices } from "../inject/budget.ts";
 import { formatMemory } from "../inject/format.ts";
 import { conflictLine, findConstant, valuesAgree } from "./conflicts.ts";
-import { CODE_CHECKED_TAG, RESTATABLE_TAG, USER_GUIDED_TAG } from "../core/tags.ts";
+import {
+  CODE_CHECKED_TAG,
+  RESTATABLE_TAG,
+  USER_GUIDED_TAG,
+} from "../core/tags.ts";
 import { certificatesFor, VERIFIED_CAVEAT_BODY } from "./verify.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { scoreMemories } from "./score.ts";
