@@ -189,7 +189,7 @@ export async function selectRelevant(
       rendered.set(m, { ...m, content: conflictLine(m, fact) });
     }
   }
-  // Verified-memory surface: run each row's read-only certificate at render
+  // Verified-memory surface: run each row's certificate at render
   // time under a cost gate (./verify.ts, via certificatesFor — the same helper
   // the recall tool and the contextual pull call, so a verified row is vouched
   // for on every channel). Passing tags the row code-checked so the

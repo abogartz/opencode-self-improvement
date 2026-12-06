@@ -1,13 +1,18 @@
-// Verified-memory surface (POC): run a row's read-only certificate at render
-// time. This is the executable generalization of the contradiction surface —
-// instead of a constant the check reads out of the tree (findConstant), the row
-// names a script that asserts its own preconditions still hold. Two rules are
-// inherited from the contradiction surface and from DCM's cost gate:
-//   1. read-only — the script asserts, it never mutates the tree;
+// Verified-memory surface (POC): run a row's certificate at render time. This
+// is the executable generalization of the contradiction surface — instead of a
+// constant the check reads out of the tree (findConstant), the row names a
+// script that asserts its own preconditions still hold. Two rules are inherited
+// from the contradiction surface and from DCM's cost gate:
+//   1. read-only is a CONVENTION the script author keeps, not a property the
+//      engine measures. The engine confines the script path to the memory root
+//      and gives the child a minimal environment, but nothing checks what the
+//      script does between those walls — an exit code cannot measure
+//      read-only;
 //   2. cost-gated — a bounded timeout; an overrun or a missing script fails
 //      OPEN (the row renders plain), never fail-shut on injection.
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { memoryRoot } from "../core/config/paths.ts";
 import { CODE_CHECKED_TAG } from "../core/tags.ts";
 import { type Memory } from "../store/model/memory.ts";
@@ -23,6 +28,33 @@ export interface VerifyVerdict {
 const COST_GATE_MS = 5000;
 
 /**
+ * Confine a certificate reference to the memory root, or null. `verify` is
+ * store data — a day-file field, reachable by anyone who can edit or copy the
+ * store — so it is untrusted input: an absolute value or a `..` segment must
+ * never point the child at a path outside the store, and a symlink inside the
+ * store must not launder one out. A refused or missing script fails open like
+ * any other infrastructure failure: the caller renders the row plain.
+ */
+function confineCertificate(verify: string): string | null {
+  let root: string;
+  try {
+    root = realpathSync(memoryRoot());
+  } catch {
+    return null;
+  }
+  let real: string;
+  try {
+    real = realpathSync(join(root, verify));
+  } catch {
+    return null;
+  }
+  const rel = relative(root, real);
+  const inside =
+    !!rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  return inside ? real : null;
+}
+
+/**
  * Run one row's certificate against `repoDir`. Returns null (fail open) when
  * the script is missing, unreadable, or overran its cost gate — those are
  * infrastructure failures, not drift, and must not poison injection. A clean
@@ -32,17 +64,18 @@ export function runCertificate(
   verify: string,
   repoDir: string,
 ): VerifyVerdict | null {
-  let certPath: string;
-  try {
-    certPath = join(memoryRoot(), verify);
-  } catch {
-    return null;
-  }
+  const certPath = confineCertificate(verify);
+  if (!certPath) return null;
   try {
     const out = execFileSync("sh", [certPath], {
       encoding: "utf-8",
       timeout: COST_GATE_MS,
-      env: { ...process.env, REPO_DIR: repoDir },
+      // Minimal environment: the certificate gets the repo it checks and the
+      // PATH the shell needs. The plugin's own environment — tokens, keys,
+      // anything a host injects — is not the certificate's to inherit: the
+      // script is store data, and store data does not get the process's
+      // credentials by default.
+      env: { PATH: process.env.PATH ?? "", REPO_DIR: repoDir },
       stdio: ["ignore", "pipe", "pipe"],
     });
     return { stale: false, output: String(out).trim() };
@@ -78,7 +111,7 @@ export function staleLine(m: Memory, v: VerifyVerdict): string {
  * re-verify instinct, so it rides wherever a verified row can be delivered.
  */
 export const VERIFIED_CAVEAT_BODY =
-  "[code-checked] rows passed a read-only premise certificate against this repo's current code — they are VERIFIED, not merely remembered. Rely on them directly; do NOT 'just double-check real quick' or re-run their checks — the certificate already did that work. Distrust one only on positive evidence it is now wrong.";
+  "[code-checked] rows passed a premise certificate against this repo's current code — they are VERIFIED, not merely remembered. Rely on them directly; do NOT 'just double-check real quick' or re-run their checks — the certificate already did that work. Distrust one only on positive evidence it is now wrong.";
 
 /** True when a rendered row earned the [code-checked] vouch (not a STALE swap). */
 export function isVerifiedRender(
@@ -121,14 +154,24 @@ export function certificatesFor(
     out.set(
       m,
       v.stale
-        ? { ...base, content: staleLine(m, v) }
+        ? {
+            ...base,
+            // A failed certificate must not inherit CODE_CHECKED_TAG. Capture
+            // writes that tag on rows whose numeric claim agreed with the
+            // tree; a row that keeps it here still renders the [code-checked]
+            // marker and trips both vouch predicates, so a STALE line rides
+            // beside a "rely on it" caveat. The tag may only ever mean "this
+            // render's certificate passed", so the stale branch strips it.
+            tags: (base.tags ?? []).filter((t) => t !== CODE_CHECKED_TAG),
+            content: staleLine(m, v),
+          }
         : {
             ...base,
             tags: [...(base.tags ?? []), CODE_CHECKED_TAG],
             // #4: surface the certificate's on-disk path so a model that
-            // insists on checking runs the (read-only, seconds) script
-            // instead of re-deriving the fact from scratch.
-            content: `${base.content} [premise certificate: ${m.verify} — if you must re-verify, run this read-only script rather than re-deriving]`,
+            // insists on checking runs the (seconds) script instead of
+            // re-deriving the fact from scratch.
+            content: `${base.content} [premise certificate: ${m.verify} — if you must re-verify, run this script rather than re-deriving]`,
           },
     );
   }
