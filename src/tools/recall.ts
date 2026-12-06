@@ -51,8 +51,7 @@ export const register: ToolRegister = (editor, deps) => {
         // The recall path renders rows itself (formatMemory below), bypassing
         // selectRelevant — so it must run the verified tier here too, or a
         // verified row surfaces as [unverified] exactly as it did in run7.
-        const repoDir =
-          reader.kind === "repo" ? reader.scope.path : undefined;
+        const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
         let results = (await loadAll())
           .filter(isInjectable)
           .filter((m) => isVisibleTo(m, reader));

@@ -81,7 +81,10 @@ export const VERIFIED_CAVEAT_BODY =
   "[code-checked] rows passed a read-only premise certificate against this repo's current code — they are VERIFIED, not merely remembered. Rely on them directly; do NOT 'just double-check real quick' or re-run their checks — the certificate already did that work. Distrust one only on positive evidence it is now wrong.";
 
 /** True when a rendered row earned the [code-checked] vouch (not a STALE swap). */
-export function isVerifiedRender(m: Memory, rendered: Map<Memory, Memory>): boolean {
+export function isVerifiedRender(
+  m: Memory,
+  rendered: Map<Memory, Memory>,
+): boolean {
   return rendered.get(m)?.tags?.includes(CODE_CHECKED_TAG) === true;
 }
 
