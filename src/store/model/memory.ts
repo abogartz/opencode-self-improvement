@@ -121,11 +121,12 @@ export interface Memory {
   ref?: string;
   claim?: string;
   klass?: "spec" | "behavior";
-  // Verified-memory surface (POC): a row may carry a read-only certificate
-  // (a path relative to the memory root) that injection runs at render time
-  // under a cost gate. Passing tags the row [code-checked]; failure renders a
-  // flagged STALE line, mirroring the contradiction surface. Absent = plain
-  // guidance, checked by nothing.
+  // Verified-memory surface (POC): a row may carry a certificate (a path
+  // relative to the memory root, confined to the store at run time) that
+  // injection runs at render time under a cost gate. Read-only is a convention
+  // the script author keeps; the engine does not measure it. Passing tags the
+  // row [code-checked]; failure renders a flagged STALE line, mirroring the
+  // contradiction surface. Absent = plain guidance, checked by nothing.
   verify?: string;
   // Verbatim user utterance behind a guided row, written by capture after a
   // substring check against the transcript the capture model saw. Injection
