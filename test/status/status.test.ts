@@ -55,6 +55,7 @@ import {
 } from "../../src/status/write.ts";
 import { addBlock } from "../../src/store/blocklist.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
+import { memoryFiles } from "../../src/store/files/load.ts";
 import { hitsFile, recordOutcome } from "../../src/telemetry/ledger.ts";
 import { recordBestEffort } from "../../src/telemetry/record.ts";
 import { loadPlugin } from "../harness.ts";
@@ -1937,6 +1938,37 @@ describe("memory_status tool + epoch wiring", () => {
       expect(report.content).toContain(
         "outcome writes dropped for this store by this process: 1",
       );
+    } finally {
+      await plugin.cleanup();
+    }
+  });
+
+  test("memory_status counts consolidation clusters and mutates no store bytes", async () => {
+    const plugin = await loadPlugin(root);
+    try {
+      await appendMemory({
+        type: "learning",
+        scope: "build",
+        status: "settled",
+        content:
+          "the arm64 build box compiles the flimflam pipeline with bun build and no extra flags",
+      });
+      await appendMemory({
+        type: "learning",
+        scope: "build",
+        status: "settled",
+        content:
+          "the arm64 build box compiles the flimflam pipeline with bun build without extra flags at all",
+      });
+      const storedBytes = async () =>
+        (await memoryFiles()).map((path) => [path, readFileSync(path)]);
+      const before = await storedBytes();
+      expect(before.length).toBeGreaterThan(0);
+      const report = await plugin.tools.memory_status.execute({});
+      expect(report.content).toContain(
+        "consolidation  1 cluster · 0 provable · 1 unmeasured",
+      );
+      expect(await storedBytes()).toEqual(before);
     } finally {
       await plugin.cleanup();
     }

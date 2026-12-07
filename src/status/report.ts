@@ -430,6 +430,12 @@ export function renderMemoryReport(input: {
       `  retrieved ${used} rows in the last 30d; never retrieved ${store.neverRetrieved} (${share}%)${basis} — reported, not acted on`,
     );
   }
+  if (store.consolidation) {
+    const c = store.consolidation;
+    out.push(
+      `  consolidation  ${c.clusters} cluster${c.clusters === 1 ? "" : "s"} · ${c.provable} provable · ${c.unmeasured} unmeasured — unmeasured clusters are never merged; memory_consolidate lists them`,
+    );
+  }
   if (store.useOutcome) {
     const u = store.useOutcome;
     // Every number here is a floor and a correlation. Say it in the line, not

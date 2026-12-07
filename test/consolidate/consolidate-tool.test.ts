@@ -172,10 +172,18 @@ describe("memory_consolidate tool", () => {
         if (scenario === "legacy command") {
           command = { ...command, expected: undefined };
         } else {
-          const secondLoser = await append(A + " locally", ["ilmenite"]);
+          // A one-word substitution of A, not a superset: the additive
+          // guard keeps a superset row out of the cluster (docs/adr/0012),
+          // so the overlap vehicle is a pair the classifier reads as a
+          // changed restatement — 0.857 on the consolidate metric, over
+          // the scenario floor and apart from the A/B edge.
+          const secondLoser = await append(
+            "the arm64 build box compiles the flimflam service with bun build and no extra flags",
+            ["ilmenite"],
+          );
           const overlap = scenario === "overlapping proposals";
           const report = await run("memory_consolidate", {
-            jaccard: overlap ? 0.89 : 0.55,
+            jaccard: overlap ? 0.8 : 0.55,
           });
           const commands = resolveCommands(report);
           expect(commands).toHaveLength(overlap ? 1 : 2);
