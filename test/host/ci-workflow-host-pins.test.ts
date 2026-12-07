@@ -88,11 +88,13 @@ function pinnedVersion(job: Job): string | null {
   return /^\d+\.\d+\.\d+$/.test(m[1]) ? m[1] : null;
 }
 
-/** Runtime resolution: the job asks npm for the `latest` dist-tag instead
- * of naming a version, and carries no pin. */
-function resolvesAtRuntime(job: Job): boolean {
+/** Runtime resolution: the job asks npm for a dist-tag instead of naming
+ * a version, and carries no pin. The result is the tag the job asks for,
+ * or null when the job does not resolve at run time. */
+function runtimeDistTag(job: Job): string | null {
   const text = job.lines.join("\n");
-  return /npm view/.test(text) && /dist-tags/.test(text);
+  const m = /npm view[^\n]*\bdist-tags\.([A-Za-z0-9._-]+)/.exec(text);
+  return m ? m[1] : null;
 }
 
 /** The coverage statement's home: the section that names each leg's build. */
@@ -157,7 +159,7 @@ test("every e2e leg is pinned or resolves at run time, and the dynamic leg says 
   const section = smokeSection();
   for (const job of e2eLegs()) {
     const pinned = pinnedVersion(job) !== null;
-    const dynamic = resolvesAtRuntime(job);
+    const dynamic = runtimeDistTag(job) !== null;
     expect(
       pinned !== dynamic,
       `job ${job.name} must carry exactly one build mechanism: a literal OPENCODE_VERSION pin or a run-time npm resolution`,
@@ -172,5 +174,21 @@ test("every e2e leg is pinned or resolves at run time, and the dynamic leg says 
       ).toMatch(/at run time/);
       expect(section).toMatch(/npm/);
     }
+  }
+});
+
+test("every run-time leg resolves the latest dist-tag", () => {
+  const dynamic = e2eLegs().filter((j) => runtimeDistTag(j) !== null);
+  expect(
+    dynamic.length,
+    "the workflow has at least one run-time e2e leg",
+  ).toBeGreaterThan(0);
+  for (const job of dynamic) {
+    // The package also carries beta and dev tags; a leg that resolved
+    // another channel would smoke a build no user installs.
+    expect(
+      runtimeDistTag(job),
+      `job ${job.name} must resolve the latest dist-tag, not another release channel`,
+    ).toBe("latest");
   }
 });
