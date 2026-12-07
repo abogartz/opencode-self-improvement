@@ -89,6 +89,7 @@
     "bench:availability": "bun bench/runners/availability-policy-compare.ts",
     "bench:availability-replay": "bun bench/runners/availability-store-replay.ts",
     "bench:dedup": "bun bench/runners/dedup-live-replay.ts",
+    "bench:reconcile": "bun bench/runners/reconcile-audit.ts",
     "sweep:test": "bun scripts/test-sweep.ts",
     "memory-view": "bun run src/viewer/server.ts",
     "format": "biome format --write",
