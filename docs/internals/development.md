@@ -13,6 +13,7 @@ rule stay in the README.
 | `bun run test` | `test`, re-run in `test-windows` | `test` yes; `test-windows` reports only |
 | `bun run test:e2e` | `smoke`, `smoke-stable`, `smoke-latest` | `smoke` only |
 | `bun run test:oh-my-pi` | `oh-my-pi` on Linux and Windows | reports separately |
+| `bun run test:bun-floor` | `bun-floor` | yes, under that name |
 
 `tsc --noEmit` has no check of its own in CI — it runs inside `lint`, so a green `lint` silently implies a green typecheck.
 

@@ -72,9 +72,7 @@ async function run(args: string[], cwd: string, env: Record<string, string>) {
 
 async function installation(packaging: "bundled" | "external") {
   const manifest = await Bun.file(join(REPO, "package.json")).json();
-  expect(manifest.omp?.extensions).toEqual([
-    "./src/adapters/oh-my-pi/extension.ts",
-  ]);
+  expect(manifest.omp?.extensions).toEqual(["./oh-my-pi.ts"]);
   const g = makeGuest(fake, REPO);
   guests.push(g);
   const agentDir = join(g.root, "agent");

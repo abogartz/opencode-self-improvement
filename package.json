@@ -14,7 +14,7 @@
   "omp": {
     "description": "Shared memory, context, native commands, and automatic turn-end and compaction capture.",
     "extensions": [
-      "./src/adapters/oh-my-pi/extension.ts"
+      "./oh-my-pi.ts"
     ]
   },
   "module": "index.ts",
@@ -43,6 +43,7 @@
   "files": [
     "index.ts",
     "tui.ts",
+    "oh-my-pi.ts",
     "tsconfig.json",
     "src",
     "command",
@@ -96,7 +97,8 @@
     "lint": "biome lint && bun run format:check",
     "lint:comments": "bun scripts/comment-lint.ts",
     "test:pi": "bun x tsc --noEmit -p integration/pi/tsconfig.json && bun test ./integration/pi/ --timeout=240000",
-    "test:store-lock": "bun test ./integration/pi/store-lock-cross-runtime.test.ts --timeout=120000"
+    "test:store-lock": "bun test ./integration/pi/store-lock-cross-runtime.test.ts --timeout=120000",
+    "test:bun-floor": "bun test ./test/host/bun-floor-entry.test.ts --timeout=20000"
   },
   "dependencies": {
     "@babel/parser": "7.29.9",
