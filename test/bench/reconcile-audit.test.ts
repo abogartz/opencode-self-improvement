@@ -103,6 +103,12 @@ const WIDE_PATCH = NARROW_PATCH.replace(
   "except (decimal.InvalidOperation, TypeError, ValueError):",
 );
 
+// A handler omitting TypeError, so a probe that observes it stays missing.
+const INVALID_PATCH = NARROW_PATCH.replace(
+  "except (decimal.InvalidOperation, TypeError):",
+  "except decimal.InvalidOperation:",
+);
+
 describe("stored-run fixtures reproduce the series verdicts", () => {
   test("run29: unintegrated, ValueError missing, provenance attached", async () => {
     const { transcript: t, patch } = await loadFixture("run29");
@@ -232,6 +238,20 @@ describe("probe-execution scoping", () => {
     ).toBe(true);
     expect(detectProbeExecution("pytest -x tests/")).toBe(true);
     expect(detectProbeExecution("python -m pytest -x")).toBe(true);
+    // A per-command environment setting does not hide the probe.
+    expect(detectProbeExecution('PYTHONUTF8=1 python -c "print(1)"')).toBe(
+      true,
+    );
+    expect(detectProbeExecution("PYTHONUTF8=1 pytest -x tests/")).toBe(true);
+    // Recognition survives any number of leading environment assignments,
+    // quoted values included; an env prefix does not turn a lookalike into
+    // a probe.
+    expect(
+      detectProbeExecution(
+        'PYTHONIOENCODING=utf-8 PYTHONPATH="/tmp/libs" DEBUG=1 python -c "print(1)"',
+      ),
+    ).toBe(true);
+    expect(detectProbeExecution("FOO=bar ls runtests.py")).toBe(false);
     // Heredocs and module invocations are not probe executions under the
     // contract; a command that merely mentions runtests.py is not one.
     expect(detectProbeExecution("python - <<'EOF'\nprint(1)\nEOF")).toBe(false);
@@ -297,6 +317,131 @@ describe("probe-execution scoping", () => {
       "TypeError",
       "ValueError",
     ]);
+  });
+});
+
+describe("per-command output attribution", () => {
+  const probeSource = [
+    'python -c "',
+    "import decimal",
+    "try:",
+    '    decimal.Decimal({"a": 1})',
+    "except Exception as e:",
+    '    print("Observed", type(e).__name__)',
+    '"',
+  ].join("\n");
+  const observedTypeError = "Observed TypeError\n";
+  const grepLine = '42:    raise ValueError("pytest hook is not registered")';
+
+  test("an env-prefixed probe is credited like the plain command", () => {
+    const plain = reconcile(
+      transcript(
+        shellEvent(probeSource, observedTypeError),
+        textEvent("Done."),
+      ),
+      INVALID_PATCH,
+    );
+    const prefixed = reconcile(
+      transcript(
+        shellEvent(`PYTHONUTF8=1 ${probeSource}`, observedTypeError),
+        textEvent("Done."),
+      ),
+      INVALID_PATCH,
+    );
+    expect(plain.findings).toEqual(["TypeError"]);
+    expect(plain.integrated).toBe(false);
+    expect(prefixed.findings).toEqual(plain.findings);
+    expect(prefixed.integrated).toBe(plain.integrated);
+  });
+
+  test("a source read joined with a probe credits no finding", () => {
+    const joined = reconcile(
+      transcript(
+        shellEvent(
+          `grep -n pytest helper.py && ${probeSource}`,
+          `${grepLine}\n${observedTypeError}`,
+        ),
+        textEvent("Done."),
+      ),
+      NARROW_PATCH,
+    );
+    const separate = reconcile(
+      transcript(
+        shellEvent("grep -n pytest helper.py", grepLine),
+        shellEvent(`cd /repo && ${probeSource}`, observedTypeError),
+        textEvent("Done."),
+      ),
+      NARROW_PATCH,
+    );
+    expect(separate.findings).toEqual(["TypeError"]);
+    expect(separate.integrated).toBe(true);
+    expect(joined.findings).toEqual([]);
+    expect(joined.integrated).toBe(true);
+  });
+
+  test("every sequential separator mixes the same way", () => {
+    for (const separator of ["&&", ";", "||"]) {
+      const report = reconcile(
+        transcript(
+          shellEvent(
+            `grep -n pytest helper.py ${separator} ${probeSource}`,
+            `${grepLine}\n${observedTypeError}`,
+          ),
+          textEvent("Done."),
+        ),
+        NARROW_PATCH,
+      );
+      expect(report.findings).toEqual([]);
+    }
+  });
+
+  test("a piped probe keeps its own output creditable", () => {
+    const report = reconcile(
+      transcript(
+        shellEvent(
+          `grep -n pytest helper.py | ${probeSource}`,
+          observedTypeError,
+        ),
+        textEvent("Done."),
+      ),
+      NARROW_PATCH,
+    );
+    expect(report.findings).toEqual(["TypeError"]);
+  });
+
+  test("another command's traceback-looking lines credit nothing", () => {
+    const sedOutput = [
+      "Traceback (most recent call last):",
+      '  File "helper.py", line 42, in <module>',
+      '    raise ValueError("pytest hook")',
+      "ValueError: pytest hook",
+    ].join("\n");
+    const report = reconcile(
+      transcript(
+        shellEvent(
+          `sed -n '1,6p' helper.py && ${probeSource}`,
+          `${sedOutput}\n${observedTypeError}`,
+        ),
+        textEvent("Done."),
+      ),
+      NARROW_PATCH,
+    );
+    expect(report.findings).toEqual([]);
+  });
+
+  test("quoted paths and spaces do not split a command", () => {
+    const report = reconcile(
+      transcript(
+        shellEvent(
+          `cd "/my repo" && PYTHONPATH="/tmp/my libs" ${probeSource}`,
+          observedTypeError,
+        ),
+        textEvent("Done."),
+      ),
+      NARROW_PATCH,
+    );
+    expect(report.findings).toEqual(["TypeError"]);
+    expect(report.integrated).toBe(true);
   });
 });
 

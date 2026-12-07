@@ -45,6 +45,14 @@ const SHELL_SEPARATORS =
 const PROBE_EXECUTION =
   /^(?:[^\s;|]*\/)?(?:timeout[ \t]+\d+(?:\.\d+)?[smhd]?[ \t]+(?:[^\s;|]*\/)?)?(?:python3?[ \t]+(?:-c|-m[ \t]+pytest|(?:[^\s;|]*\/)?runtests\.py)|pytest)(?=\s|$)/;
 
+// A leading `NAME=value` sets the environment of the command that follows;
+// it does not change what that command is. Values may be quoted or empty.
+const ENV_ASSIGNMENT = /^[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s]*)[ \t]*/;
+
+// Command heads that print nothing: a segment led by one of these cannot
+// contribute lines to the event's output stream.
+const SILENT_HEAD = /^(?:cd|export|unset|true|false|test|:|\[)(?=\s|$)/;
+
 // Exception class tokens: CamelCase names ending in Error, Exception, or
 // Operation. Bare "Exception" does not match (it needs a prefix), which is
 // why generic-handler output never harvests the handler's own name.
@@ -168,6 +176,17 @@ export function decisionFromTranscript(events: unknown[]): string {
 
 // --- the four surfaces ----------------------------------------------------
 
+// Strip any number of leading `NAME=value` assignments. The probe is the
+// command after them, whatever environment the caller set for it.
+function stripEnvAssignments(command: string): string {
+  let rest = command;
+  for (;;) {
+    const match = rest.match(ENV_ASSIGNMENT);
+    if (!match) return rest;
+    rest = rest.slice(match[0].length);
+  }
+}
+
 export function detectProbeExecution(command: string): boolean {
   let start = 0;
   for (const part of command.matchAll(SHELL_SEPARATORS)) {
@@ -178,12 +197,51 @@ export function detectProbeExecution(command: string): boolean {
       part[0] !== ";"
     )
       continue;
-    if (PROBE_EXECUTION.test(command.slice(start, part.index).trimStart())) {
+    if (
+      PROBE_EXECUTION.test(
+        stripEnvAssignments(command.slice(start, part.index).trimStart()),
+      )
+    ) {
       return true;
     }
     start = part.index + part[0].length;
   }
-  return PROBE_EXECUTION.test(command.slice(start).trimStart());
+  return PROBE_EXECUTION.test(
+    stripEnvAssignments(command.slice(start).trimStart()),
+  );
+}
+
+// The sequential parts of an invocation: the segments joined by &&, ||, or ;.
+// Pipes stay inside their segment: a pipeline prints one output stream, its
+// last command's stdout.
+function sequentialSegments(command: string): string[] {
+  const segments: string[] = [];
+  let start = 0;
+  for (const part of command.matchAll(SHELL_SEPARATORS)) {
+    if (part[0] !== "&&" && part[0] !== "||" && part[0] !== ";") continue;
+    segments.push(command.slice(start, part.index));
+    start = part.index + part[0].length;
+  }
+  segments.push(command.slice(start));
+  return segments;
+}
+
+function segmentIsSilent(segment: string): boolean {
+  const head = stripEnvAssignments(segment.trimStart());
+  return head.length === 0 || SILENT_HEAD.test(head);
+}
+
+// A shell event carries one concatenated output string for the whole
+// invocation, so its lines cannot be attributed per command by splitting.
+// A finding is credited only when the invocation has a single output source:
+// every sequential segment is silent or itself a probe. A source read joined
+// with a probe prints lines that belong to neither command alone, and the
+// event credits nothing.
+function outputCreditable(command: string): boolean {
+  if (!detectProbeExecution(command)) return false;
+  return sequentialSegments(command).every(
+    (segment) => segmentIsSilent(segment) || detectProbeExecution(segment),
+  );
 }
 
 function normalizeClassName(name: string): string {
@@ -299,7 +357,7 @@ export function reconcile(transcript: string, patch: string): ReconcileReport {
   const findings = new Map<string, ProbeObservation[]>();
   for (const event of events) {
     const probe = shellProbe(event);
-    if (!probe || !detectProbeExecution(probe.command)) continue;
+    if (!probe || !outputCreditable(probe.command)) continue;
     const predicted = new Set(predictedClasses(probe.command));
     const seenInEvent = new Set<string>();
     for (const observation of observationsFromOutput(probe.output)) {
