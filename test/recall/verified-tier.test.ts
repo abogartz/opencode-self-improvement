@@ -53,7 +53,8 @@ beforeEach(() => {
   process.env.OPENCODE_MEMORY_DIR = join(root, "memory");
   // The suite's certs exercise the engine UNDER opt-in: every case below
   // assumes the operator granted execution. The gate's own default-off
-  // behavior is pinned in the dedicated describe at the end of the file.
+  // behavior is pinned in the dedicated describe at the end of the file,
+  // with one per-channel default-off pin inside each channel describe.
   process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = "1";
   mkdirSync(memoryRoot(), { recursive: true });
   repo = join(root, "repo");
@@ -278,6 +279,27 @@ describe("pull channel (contextualPull)", () => {
     expect(text).not.toContain("[code-checked]");
     expect(text).not.toContain(VOUCH);
   });
+
+  test("default off: a verified row renders plain on the pull too", async () => {
+    // N2: the pull channel's own default-off pin, not just the shared
+    // chokepoint call graph. The row still arrives; the verification layer
+    // does not.
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    seedCerts();
+    seedRow(
+      row({
+        content: "use table_manager.save(config, opts) to persist",
+        verify: PASS,
+        tags: [AUTO_CAPTURE_TAG],
+      }),
+    );
+    const text = await pullText();
+    expect(text).toContain("use table_manager.save(config, opts) to persist");
+    expect(text).toContain("[unverified]");
+    expect(text).not.toContain("[code-checked]");
+    expect(text).not.toContain(VOUCH);
+    expect(text).not.toContain("premise certificate:");
+  });
 });
 
 describe("recall tool channel (memory_recall)", () => {
@@ -328,6 +350,19 @@ describe("recall tool channel (memory_recall)", () => {
     expect(content).not.toContain("[code-checked]");
     expect(content).not.toContain(VOUCH);
   });
+
+  test("default off: a verified row renders plain on recall too", async () => {
+    // N2: the recall tool's own default-off pin, beside the injection pin.
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    seedCerts();
+    seedRow(row({ verify: PASS, tags: [AUTO_CAPTURE_TAG] }));
+    const { content } = await loadTool().execute({ limit: 5 }, {});
+    expect(content).toContain("the deployment recipe holds");
+    expect(content).toContain("[unverified]");
+    expect(content).not.toContain("[code-checked]");
+    expect(content).not.toContain(VOUCH);
+    expect(content).not.toContain("premise certificate:");
+  });
 });
 
 describe("operator opt-in gate (OPENCODE_MEMORY_ALLOW_CERT_EXEC)", () => {
@@ -351,6 +386,11 @@ describe("operator opt-in gate (OPENCODE_MEMORY_ALLOW_CERT_EXEC)", () => {
       undefined,
       { repoDir: repo },
     );
+    // The positive half of the plain-render promise: the row still reaches
+    // the model — content and the plain-render marker — only the
+    // verification layer is absent.
+    expect(sel.block).toContain("the deployment recipe holds");
+    expect(sel.block).toContain("[unverified]");
     expect(sel.block).not.toContain("[code-checked]");
     expect(sel.block).not.toContain(VOUCH);
     expect(sel.block).not.toContain("premise certificate:");
