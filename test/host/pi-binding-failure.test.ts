@@ -284,10 +284,13 @@ test("a capture pass that fails mid-generation still records the turn's usage re
     const result = await fire("agent_end", sid);
     expect(result.rejections).toEqual([]);
     expect(receiptLines(sid)).toHaveLength(1);
+    // Wait for the finish receipt, not the refusal: the finally block records
+    // auto_capture_finish only after the console.warn above, so a slow runner
+    // can see the refusal row while the spy is still empty.
     await waitFor(() =>
       readEvidenceLog().some(
         (row) =>
-          row.ev === "auto_capture_refused" && row.reason === "capture_threw",
+          row.ev === "auto_capture_finish" && row.reason === "capture_threw",
       ),
     );
     const refused = ev(readEvidenceLog(), "auto_capture_refused").find(
