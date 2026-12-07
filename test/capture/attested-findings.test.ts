@@ -24,7 +24,11 @@ import { dirname, join, resolve } from "node:path";
 import { availabilityIndex } from "../../src/capture/available.ts";
 import { parseCandidates } from "../../src/capture/candidates.ts";
 import { attestedFindings } from "../../src/capture/policy.ts";
-import { buildCapturePrompt } from "../../src/capture/prompt.ts";
+import {
+  buildCapturePrompt,
+  MAX_FINDING_CITATION_CHARS,
+  MAX_FINDING_COMMAND_CHARS,
+} from "../../src/capture/prompt.ts";
 import {
   afterTool,
   callsFor,
@@ -371,7 +375,11 @@ describe("attestedFindings — window and contract", () => {
 
 describe("the prompt block", () => {
   const RENDERED = [
-    "TypeError: conversion from dict to Decimal is not supported — python -c 'from decimal import Decimal'",
+    {
+      observation:
+        "TypeError: conversion from dict to Decimal is not supported",
+      command: "python -c 'from decimal import Decimal'",
+    },
   ];
 
   test("omitted leaves the prompt byte-identical", () => {
@@ -400,9 +408,10 @@ describe("the prompt block", () => {
   test("entries render with the header and the citation rule", () => {
     const p = buildCapturePrompt("t", 3, "", "", [], RENDERED);
     expect(p).toContain("ATTESTED FINDINGS");
-    expect(p).toContain(RENDERED[0]);
+    expect(p).toContain("Finding: " + RENDERED[0]!.observation);
+    expect(p).toContain("Command excerpt: " + RENDERED[0]!.command);
     expect(p).toContain('"finding"');
-    expect(p).toMatch(/ONLY from/);
+    expect(p).toContain("Use only observations from this list.");
   });
 
   test("containment — the probe needle rides the assembled prompt", () => {
@@ -413,14 +422,10 @@ describe("the prompt block", () => {
   });
 
   test("worst-case size: 8 max-length entries cannot balloon the block", () => {
-    // Measured 2026-12-06: the 8-entry worst case (160-char messages plus a
-    // command excerpt) adds 2784 chars to a 3616-char base. The pin leaves
-    // headroom and fails if the block silently grows past it.
-    const msg = "x".repeat(FINDING_MSG_CHARS);
-    const entries = Array.from(
-      { length: 8 },
-      (_, i) => `TypeError${i}: ${msg} — python -c "probe ${i}"`,
-    );
+    const entries = Array.from({ length: 8 }, () => ({
+      observation: "x".repeat(MAX_FINDING_CITATION_CHARS),
+      command: "y".repeat(MAX_FINDING_COMMAND_CHARS),
+    }));
     const base = buildCapturePrompt("transcript", 3, "", "", []);
     const withBlock = buildCapturePrompt("transcript", 3, "", "", [], entries);
     expect(withBlock.length - base.length).toBeLessThan(3000);
@@ -443,25 +448,23 @@ describe("parseCandidates carries a finding citation", () => {
     expect(parseCandidates(JSON.stringify([full]), 3)).toEqual([full]);
   });
 
-  test("junk, over-long and newline-bearing rows lose the field, never the row", () => {
-    for (const finding of [42, true, null, {}, [], "", "   "]) {
+  test("invalid explicit citations remain distinguishable from omitted citations", () => {
+    for (const finding of [
+      42,
+      true,
+      null,
+      {},
+      [],
+      "",
+      "   ",
+      "x".repeat(201),
+      "TypeError: first line\nsecond line",
+    ]) {
       expect(parseCandidates(JSON.stringify([{ ...ROW, finding }]), 3)).toEqual(
-        [ROW],
+        [{ ...ROW, finding: null }],
       );
     }
-    expect(
-      parseCandidates(
-        JSON.stringify([{ ...ROW, finding: "x".repeat(201) }]),
-        3,
-      ),
-    ).toEqual([ROW]);
-    // A newline would break the logfmt row, so it is dropped with the field.
-    expect(
-      parseCandidates(
-        JSON.stringify([{ ...ROW, finding: "TypeError: x\nrm -rf /" }]),
-        3,
-      ),
-    ).toEqual([ROW]);
+    expect(parseCandidates(JSON.stringify([ROW]), 3)).toEqual([ROW]);
   });
 
   test("a non-learning row cannot cite a finding", () => {
@@ -494,8 +497,8 @@ describe("an unattested finding citation is refused, not stored", () => {
   /** One session: an edit, the run29 probe output, then the scripted reply. */
   async function capture(
     sid: string,
-    scope: string,
     lesson: Record<string, unknown>,
+    output = PROBE1,
   ) {
     const repo = join(fixture.root, `repo-${sid}`);
     mkdirSync(repo, { recursive: true });
@@ -519,7 +522,7 @@ describe("an unattested finding citation is refused, not stored", () => {
         callID: `${sid}-probe`,
         args: { command: "python -c 'from decimal import Decimal ...'" },
       },
-      { output: PROBE1, metadata: { exit: 0 } },
+      { output, metadata: { exit: 0 } },
     );
     plugin.capture.context.messages = [
       {
@@ -566,7 +569,6 @@ describe("an unattested finding citation is refused, not stored", () => {
   test("a learning row citing an attested finding is stored", async () => {
     await capture(
       "finding-attested",
-      "decimal",
       row(
         "decimal",
         "TypeError: conversion from dict to Decimal is not supported",
@@ -583,25 +585,60 @@ describe("an unattested finding citation is refused, not stored", () => {
     });
   });
 
-  test("the whole rendered entry is a complete field and passes", async () => {
+  const longObservation =
+    "DecimalBranchInputNormalizationTypeError: " + "x".repeat(160);
+
+  test("a displayed observation at the citation limit is accepted", async () => {
+    const citation = longObservation.slice(0, MAX_FINDING_CITATION_CHARS);
     await capture(
-      "finding-whole",
-      "decimal-whole",
-      row(
-        "decimal-whole",
-        "TypeError: conversion from dict to Decimal is not supported — python -c 'from decimal import Decimal ...'",
-      ),
+      "finding-at-limit",
+      row("decimal-at-limit", citation),
+      longObservation,
+    );
+    expect(String(plugin?.capture.generate.calls[0]?.prompt)).toContain(
+      "Finding: " + citation + "\n",
     );
     expect(
-      (await loadAll()).find((r) => r.scope === "decimal-whole"),
+      (await loadAll()).find((r) => r.scope === "decimal-at-limit"),
     ).toBeDefined();
-    expect(receipt("finding-whole")).toMatchObject({ kept: "1", refused: "0" });
+    expect(receipt("finding-at-limit")).toMatchObject({
+      kept: "1",
+      refused: "0",
+    });
+  });
+
+  test("an over-limit explicit citation is refused", async () => {
+    await capture(
+      "finding-over-limit",
+      row("decimal-over-limit", longObservation),
+      longObservation,
+    );
+    expect(
+      (await loadAll()).find((r) => r.scope === "decimal-over-limit"),
+    ).toBeUndefined();
+    expect(receipt("finding-over-limit")).toMatchObject({
+      kept: "0",
+      refused: "1",
+    });
+  });
+
+  test("the command alone is refused as a finding citation", async () => {
+    await capture(
+      "finding-command",
+      row("decimal-command", "python -c 'from decimal import Decimal ...'"),
+    );
+    expect(
+      (await loadAll()).find((r) => r.scope === "decimal-command"),
+    ).toBeUndefined();
+    expect(receipt("finding-command")).toMatchObject({
+      kept: "0",
+      refused: "1",
+    });
   });
 
   test("a citation the tools did not print is refused", async () => {
     await capture(
       "finding-invented",
-      "decimal-invented",
       row(
         "decimal-invented",
         "TypeError: conversion from list to Decimal is not supported",
@@ -622,7 +659,6 @@ describe("an unattested finding citation is refused, not stored", () => {
     // against complete displayed fields, never fragments.
     await capture(
       "finding-substring",
-      "decimal-substring",
       row("decimal-substring", "conversion from dict"),
     );
     expect(
@@ -637,7 +673,7 @@ describe("an unattested finding citation is refused, not stored", () => {
   test("a learning row without the field is untouched — no recall loss", async () => {
     // The monotonicity contract: only a row carrying `finding` makes the
     // claim. An ordinary learning row is today's row.
-    await capture("finding-plain", "decimal-plain", row("decimal-plain"));
+    await capture("finding-plain", row("decimal-plain"));
     expect(
       (await loadAll()).find((r) => r.scope === "decimal-plain"),
     ).toBeDefined();

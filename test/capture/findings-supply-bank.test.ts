@@ -151,6 +151,37 @@ describe("supply bank — containment per exploration type", () => {
     expect(prompt).toContain("No command failed in this session");
   });
 
+  test("long probe commands fit the real capture prompt's findings budget", async () => {
+    const command =
+      "python -c 'from decimal import Decimal; print(" + "x".repeat(850) + ")'";
+    const tools = Array.from({ length: 8 }, (_, i) => ({
+      call: "long-probe-" + i,
+      tool: "bash",
+      args: { command },
+      output: "TypeError: observed fixture " + i + " " + "y".repeat(160),
+      metadata: { exit: 0 },
+    }));
+    const prompt = await session(
+      "bounded-findings",
+      [EDIT, ...tools],
+      [
+        { role: "user", content: BRIEF },
+        {
+          role: "assistant",
+          content: "I checked how Decimal handles the fixtures.",
+        },
+      ],
+      [],
+    );
+    const start = prompt.indexOf("ATTESTED FINDINGS");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const block = prompt.slice(start, prompt.indexOf("- Few is better", start));
+    expect(block.length).toBeLessThan(3000);
+    expect(block.match(/  - Finding:/g)).toHaveLength(8);
+    expect(block.match(/Command excerpt:/g)).toHaveLength(8);
+    expect(block).not.toContain(command);
+  });
+
   test("precedent — a grep result quoted in narration rides the transcript", async () => {
     // The precedent control: in-repo precedent reaches the prompt through the
     // narration that quotes it, not through the ledger. What could break this

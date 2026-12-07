@@ -69,7 +69,11 @@ import {
   prefixFingerprint,
   transcriptReplaced,
 } from "../capture/policy.ts";
-import { buildCapturePrompt } from "../capture/prompt.ts";
+import {
+  buildCapturePrompt,
+  MAX_FINDING_CITATION_CHARS,
+  MAX_FINDING_COMMAND_CHARS,
+} from "../capture/prompt.ts";
 import { sessionModel } from "../capture/session-model.ts";
 import {
   flattenTranscript,
@@ -560,32 +564,21 @@ export function configureAutoCapture(
             lessonSet.add(normWs(f.slice(sep + 3)).toLowerCase());
           }
         }
-        // Attested findings: the ledger's observations, in the same window. Extracted
-        // at record time from the FULL redacted tool output (the stored
-        // 80-char summary truncates traceback-shaped exceptions — measured),
-        // rendered into the prompt so the model can cite one, and kept here so
-        // the citation can be checked against the ledger rather than against
-        // the model's retelling. The runtime always knows about findings, so
-        // the array (possibly empty) is always passed; the empty case renders
-        // an explicit statement, mirroring `attested`'s contract above.
-        const findings = attestedFindings(session(sid), cursor.turn);
-        const renderedFindings = findings.map((f) =>
-          // The ledger arg is raw tool input — the same redaction-at-
-          // construction rule as the failures block (docs/adr/0006). The
-          // observation itself was extracted from already-redacted output.
-          redactSecrets(f.arg ? `${f.finding} — ${f.arg}` : f.finding),
+        // Redact and flatten complete ledger fields before truncating them.
+        // The displayed observation is also the exact citation key.
+        const findings = attestedFindings(session(sid), cursor.turn).map(
+          ({ finding, arg }) => ({
+            observation: flattenMemoryText(redactSecrets(finding))
+              .trim()
+              .slice(0, MAX_FINDING_CITATION_CHARS)
+              .trimEnd(),
+            command: flattenMemoryText(redactSecrets(arg ?? ""))
+              .trim()
+              .slice(0, MAX_FINDING_COMMAND_CHARS)
+              .trimEnd(),
+          }),
         );
-        // A finding citation must copy a COMPLETE displayed field — the
-        // observation, the command that observed it, or the whole entry —
-        // never a fragment. The set is built from the structured entries, not
-        // by splitting the rendered string: an observation may itself contain
-        // the separator, and splitting would mint fragments as members.
-        const findingSet = new Set<string>();
-        for (const [i, f] of findings.entries()) {
-          findingSet.add(normWs(renderedFindings[i]).toLowerCase());
-          findingSet.add(normWs(f.finding).toLowerCase());
-          if (f.arg) findingSet.add(normWs(redactSecrets(f.arg)).toLowerCase());
-        }
+        const findingSet = new Set(findings.map((f) => f.observation));
         // Hoisted so its length can be billed below.
         // Redact the COMPLETE transcript, THEN apply the character budget
         //. Cropping first can start the window INSIDE a credential:
@@ -598,7 +591,7 @@ export function configureAutoCapture(
           redactSecrets(userProse).slice(-1500),
           knownRows,
           attested,
-          renderedFindings,
+          findings,
         );
         const promptChars = capturePrompt.length;
         // The receipt that a capture pass began, written SYNCHRONOUSLY at the
@@ -844,8 +837,7 @@ export function configureAutoCapture(
             return false;
           }
           if (c.finding !== undefined) {
-            const cite = normWs(c.finding).toLowerCase();
-            if (cite && findingSet.has(cite)) {
+            if (c.finding !== null && findingSet.has(c.finding)) {
               findingsKept++;
               return true;
             }

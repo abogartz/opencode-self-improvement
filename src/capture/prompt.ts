@@ -45,11 +45,19 @@ export interface CaptureCandidate {
    * this `learning` row is about. Present only on a learning row, and only
    * ever copied from the ATTESTED FINDINGS block the prompt was given — the
    * runtime re-checks it against the findings recorded from the tool ledger
-   * and drops the ROW when it does not appear there. Same monotone contract
-   * as `failure`: a row without the field is untouched. Not stored — it is a
+   * and drops the ROW when it does not appear there. Null represents a
+   * malformed explicit citation. Same monotone contract as `failure`: a row without the field is untouched. Not stored — it is a
    * write-time gate, so no row format changes.
    */
-  finding?: string;
+  finding?: string | null;
+}
+
+export const MAX_FINDING_CITATION_CHARS = 200;
+export const MAX_FINDING_COMMAND_CHARS = 80;
+
+interface PromptFinding {
+  observation: string;
+  command: string;
 }
 
 // Keywords are the vocabulary bridge for the strict-paraphrase wall, mined from
@@ -74,7 +82,7 @@ export function buildCapturePrompt(
   userProse = "",
   known = "",
   attested?: string[],
-  findings?: string[],
+  findings?: PromptFinding[],
 ): string {
   const prose = redactSecrets(userProse).trim();
   const knownList = redactSecrets(known).trim();
@@ -159,13 +167,15 @@ export function buildCapturePrompt(
     ...(findings
       ? findings.length
         ? [
-            "ATTESTED FINDINGS (exception observations extracted from this session's tool output at record time. This is measured from the tool ledger, not your impression — it is the only channel that carries what the tools printed):",
-            ...findings.map((f) => `  - ${f}`),
+            "ATTESTED FINDINGS (exception observations from this session's tool ledger):",
+            ...findings.flatMap(({ observation, command }) => [
+              `  - Finding: ${observation}`,
+              ...(command ? [`    Command excerpt: ${command}`] : []),
+            ]),
             "",
-            '- For each finding above worth keeping, emit one row with type "learning" whose content opens with the observable trigger — the exception the tool printed — then the fact it teaches, as "When <symptom>: <fact>". Name the command that observed it (the text after the em dash on its line), so the rule can be checked against the code later.',
-            "- Code quoted inside tool output (grep/cat of source) is not a finding — it is derivable from the code. Skip it.",
-            '- Every such row MUST carry "finding": the observation, copied ONLY from the list above and EXACTLY as written there (the text before the em dash). A citation taken from anywhere else, or no citation at all, means the row is refused and dropped — never invent a finding, never cite one the tools did not print.',
-            "- Say what the tool printed and what it teaches. Do not state a cause you did not prove, and do not store a fix you did not verify: an unverified fix riding a later session is worse than no memory at all.",
+            '- For each reusable observation, start a "learning" row with "When <symptom>: <fact>". Mention the observing command if shown.',
+            '- Copy the text after "Finding: " exactly into "finding". Use only observations from this list.',
+            "- Skip excerpts of source code. Include only causes and fixes the tool output verifies.",
             "",
           ]
         : [

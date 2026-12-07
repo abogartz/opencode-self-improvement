@@ -11,6 +11,7 @@ import {
   CAPTURE_KEYWORD_CAP,
   CAPTURE_KEYWORD_CHARS,
   type CaptureCandidate,
+  MAX_FINDING_CITATION_CHARS,
 } from "./prompt.ts";
 
 function cleanKeywords(value: unknown): string[] | undefined {
@@ -158,20 +159,15 @@ export function parseCandidatesDecoded(
                 : undefined;
             })()
           : undefined;
-      // Finding citation (attested findings): shape-checked here,
-      // verified against the findings recorded from the tool ledger by the
-      // runtime. Only a `learning` may carry one — the two gates stay
-      // monotone and independent, and `failure` stays blocker-only. A newline
-      // would break the logfmt row, so flattenMemoryText must be a fixed
-      // point — the same discipline as `failure` above.
+      // Preserve malformed explicit citations so the runtime can refuse them.
+      const cite = typeof o.finding === "string" ? o.finding.trim() : "";
       const finding =
-        type === "learning" && typeof o.finding === "string"
-          ? (() => {
-              const s = o.finding.trim();
-              return s && s.length <= 200 && flattenMemoryText(s) === s
-                ? s
-                : undefined;
-            })()
+        type === "learning" && Object.hasOwn(o, "finding")
+          ? cite &&
+            cite.length <= MAX_FINDING_CITATION_CHARS &&
+            flattenMemoryText(cite) === cite
+            ? cite
+            : null
           : undefined;
       out.push({
         ...(status
@@ -181,7 +177,7 @@ export function parseCandidatesDecoded(
         ...(guided ? { guided: true, ...conflict } : {}),
         ...(original ? { original } : {}),
         ...(failure ? { failure } : {}),
-        ...(finding ? { finding } : {}),
+        ...(finding !== undefined ? { finding } : {}),
       });
     }
     return { candidates: out, decoded };

@@ -4,7 +4,7 @@ Status: accepted (2026-12). Code: `src/capture/triggers.ts` (extraction, `afterT
 
 ## Decision
 
-Empirical findings — what a probe printed, what exception a command surfaced — are extracted at RECORD TIME, from the FULL redacted tool output, and ride into the capture prompt as a ledger-measured block. A `learning` row that cites a finding must copy it exactly from that block; a row citing a finding the tools did not print is refused. The gate is monotone: a row without the `finding` field is untouched.
+Empirical findings — what a probe printed, what exception a command surfaced — are extracted at RECORD TIME, from the FULL redacted tool output, and ride into the capture prompt as a ledger-measured block. A `learning` row that cites a finding must copy it exactly from that block; a row citing a finding the tools did not print is refused. A malformed explicit citation is refused. The gate is monotone: a row without the `finding` field is untouched.
 
 ## Why
 
@@ -16,7 +16,7 @@ Extraction runs on the full redacted text, not the stored 80-char summary: the s
 
 ## Consequences
 
-- Bounds: at most 3 findings per call; a session recording budget of 24, first-N-wins, so a pathological resident session cannot grow the ledger; a window cap of 8 mirroring the failures block; messages capped at 160 chars; dedupe by type + message prefix, so dict/bytes/object/complex TypeErrors from one probe output all survive while a re-run probe does not ride twice.
+- Bounds: at most 3 findings per call; a session recording budget of 24, first-N-wins, so a pathological resident session cannot grow the ledger; a window cap of 8 mirroring the failures block; messages capped at 160 chars, displayed observations at 200, and command excerpts at 80; dedupe by type + message prefix, so dict/bytes/object/complex TypeErrors from one probe output all survive while a re-run probe does not ride twice.
 - The extractor mines ANY tool's output under those bounds, not a bash/shell whitelist: run29's ledger already carried an "execute" probe tool, and a whitelist lets a host rename silently escape extraction with no test failing.
 - The message floor (a finding needs a message with at least one alphanumeric character) kills the measured false-positive class — shell output quoting source (`except TypeError:`) yields an empty message run and is not recorded. Stated residual, not a blocker: source-quoted output can still produce findings with non-empty messages (the predicate's whitespace run may cross a newline); the block frames observations for model judgment, and the availability layer refuses pure restatements at the write boundary.
 - The refusal gate is monotone and independent of the blocker citation gate: `failure` stays blocker-only, `finding` stays learning-only, and rows carrying neither are exactly today's rows. A provenance fix does not buy a recall loss.
