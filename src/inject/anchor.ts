@@ -27,10 +27,7 @@ export async function compactionAnchor(
 ): Promise<string> {
   // Repo-scoped: model-facing reads see the caller's repo + global rows.
   const reader = readerFromSid(sid);
-  const mems = visibleTo(
-    (await loadAll()).filter(isInjectable),
-    reader,
-  );
+  const mems = visibleTo((await loadAll()).filter(isInjectable), reader);
   if (!mems.length) return "";
   const byNewest = (a: Memory, b: Memory) => cmpTs(b.ts, a.ts);
   const open = mems

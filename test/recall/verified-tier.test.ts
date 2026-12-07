@@ -35,10 +35,7 @@ import {
 } from "../../src/identity/repokey.ts";
 import { compactionAnchor } from "../../src/inject/anchor.ts";
 import { systemDigest } from "../../src/inject/digest.ts";
-import {
-  type TransformOutput,
-  contextualPull,
-} from "../../src/inject/pull.ts";
+import { type TransformOutput, contextualPull } from "../../src/inject/pull.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
 import {
   certificatesFor,
@@ -397,9 +394,7 @@ describe("certificatesFor — fail-open contract", () => {
 describe("compaction anchor channel (compactionAnchor)", () => {
   test("a failed certificate rides the anchor as STALE, marker stripped", async () => {
     seedCerts();
-    seedRow(
-      row({ verify: FAIL, tags: [AUTO_CAPTURE_TAG, CODE_CHECKED_TAG] }),
-    );
+    seedRow(row({ verify: FAIL, tags: [AUTO_CAPTURE_TAG, CODE_CHECKED_TAG] }));
     const block = await compactionAnchor(12, SID);
     expect(block).toContain("STALE (premise certificate failed)");
     expect(block).not.toContain("[code-checked]");
