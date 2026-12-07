@@ -97,17 +97,34 @@ export async function installPiMemory(pi: PiAPI, config: PiMemoryConfig) {
   // so the binding must be in scope before that report - settlement publishes
   // only afterwards. agent_end carries only the latest loop's delta; a stable
   // branch snapshot retains cursor slots across user turns and excludes
-  // synthetic summaries.
+  // synthetic summaries. Binding resolution is fail-open: whatever the attempt
+  // throws, the turn keeps its usage receipt and the compaction keeps its
+  // prepare. The failure is diagnosed on the console and as an evidence skip
+  // (reason=binding_unavailable), and the caller falls through to the unbound
+  // path.
+  const bindFor = (
+    ctx: ExtensionContext,
+    messages: () => readonly unknown[],
+  ): PiCaptureBinding | undefined => {
+    try {
+      return config.capture
+        ? config.capture(ctx)
+        : bindCompletion(ctx, messages(), options.captureModel);
+    } catch (error) {
+      console.warn(
+        `auto-capture binding failed for ${identity(ctx)}; continuing without capture:`,
+        error,
+      );
+      capture.bindingUnavailable(identity(ctx));
+      return undefined;
+    }
+  };
   const turnBinding = (ctx: ExtensionContext): PiCaptureBinding | undefined =>
-    config.capture
-      ? config.capture(ctx)
-      : bindCompletion(
-          ctx,
-          ctx.sessionManager
-            .getBranch()
-            .map((entry) => (entry.type === "message" ? entry.message : {})),
-          options.captureModel,
-        );
+    bindFor(ctx, () =>
+      ctx.sessionManager
+        .getBranch()
+        .map((entry) => (entry.type === "message" ? entry.message : {})),
+    );
   pi.on("session_shutdown", async (_event, ctx) => {
     if (active()) {
       try {
@@ -305,16 +322,10 @@ export async function installPiMemory(pi: PiAPI, config: PiMemoryConfig) {
     compactions.clear();
     if (event.signal.aborted) return;
     if (options.autoCapture !== false && options.captureOnCompact !== false) {
-      const binding = config.capture
-        ? config.capture(ctx)
-        : bindCompletion(
-            ctx,
-            [
-              ...event.preparation.messagesToSummarize,
-              ...event.preparation.turnPrefixMessages,
-            ],
-            options.captureModel,
-          );
+      const binding = bindFor(ctx, () => [
+        ...event.preparation.messagesToSummarize,
+        ...event.preparation.turnPrefixMessages,
+      ]);
       if (binding) compactions.set(sid, { binding, signal: event.signal });
     }
     return track(

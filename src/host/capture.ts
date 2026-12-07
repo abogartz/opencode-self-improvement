@@ -35,7 +35,7 @@ export interface CaptureTurnEnd {
 }
 
 /**
- * Host-queue loss codes an adapter writes on `auto_capture_skipped`. The
+ * Capture-loss codes an adapter writes on `auto_capture_skipped`. The
  * human report renders each one (src/status/report.ts keys its rendering off
  * this list), so a new code must arrive with a rendering — the enumeration
  * test in test/status/status.test.ts refuses a code that borrows a
@@ -48,6 +48,7 @@ export const CAPTURE_DROP_REASONS = [
   "host_shutdown",
   "capture_unavailable",
   "queue_full",
+  "binding_unavailable",
 ] as const;
 export type CaptureDropReason = (typeof CAPTURE_DROP_REASONS)[number];
 
