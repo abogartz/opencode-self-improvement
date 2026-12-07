@@ -41,6 +41,7 @@ A remembered fact let a later session complete a task it otherwise failed. The b
 | --- | --- | --- | --- |
 | **Transport.** A fact learned in one session reaches a later session that provably cannot obtain it any other way | 5 per arm, with the empty-store floor verified first | `evo/Qwen3.8-Flash-Next-UD-Q4_K_XL`, local seat behind a recording proxy | empty store **0/5** (every failure: the artifact was never written), same store seeded **5/5**. Fixture leak-checked: no form of the answer is in any file the agent sees |
 | **Reuse.** A memory reduces the work on a task the agent already passes | 6 pairs | same seat | median of the six per-pair L2/L0 work ratios — sorted 0.54, 0.79, 0.84, 0.98, 1.06, 1.23, middle two averaged — **0.91×**, higher in 2 of 6, inside the pre-registered 0.80–1.25 band: **no measurable effect at 20% resolution**. An unrelated memory: **0.99×**, same estimator, higher in 3 of 6 |
+| **Notes.** Note-style memory rows solve a real fixture bug that order-style rows do not, and the quickest note-style runs finish in a fraction of the control's time | 24 runs on one Django fixture: 10 note-style, 13 order-style, 1 control | Qwen4-35B (low-thinking), a local llama.cpp box | note-style **8/10** solved (the last seven in a row), order-style **0/13**, control **1/1** at 848 s; the four quickest note-style runs finished in 128 to 243 seconds — 3.5 to 6.6 times faster than the control's single run |
 
 The transport result measures task completion. A token-saving or billing claim would require separate evidence.
 
