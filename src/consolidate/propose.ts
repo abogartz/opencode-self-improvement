@@ -139,8 +139,7 @@ function sameProseDifferentFact(a: Memory, b: Memory): boolean {
  * under MIN_CONTENT content tokens, pairs whose negation polarity differs,
  * pairs whose prose chunks match but whose numeric facts differ, and
  * additive pairs — one side's tokens wholly contained in the other's, the
- * false positive ADR 0002 records — never cluster. The metric itself is
- * unchanged.
+ * false positive ADR 0002 records — never share a candidate cluster.
  *
  * Open rows are excluded on purpose: an open thread is a live plan, not episodic
  * material to compress, and collapsing it would destroy the frontier the panel
@@ -155,7 +154,9 @@ export function clustersFor(
   const maxMembers = opts.maxMembers ?? 6;
   const pool = rows
     .filter((m) => !m.superseded_by && m.status !== "open" && m.content.trim())
-    .sort((a, b) => cmpTs(a.ts, b.ts));
+    .sort((a, b) => cmpTs(a.ts, b.ts))
+    .map((row) => ({ row, tokens: new Set(tokens(row.content)) }));
+  type Member = (typeof pool)[number];
 
   const parent = pool.map((_, i) => i);
   const find = (i: number): number => {
@@ -171,32 +172,42 @@ export function clustersFor(
     if (ra !== rb) parent[rb] = ra;
   };
 
-  const toks = pool.map((m) => new Set(tokens(m.content)));
+  const pairAllowed = (a: Member, b: Member): boolean =>
+    sameConsolidationScope(a.row, b.row) &&
+    a.tokens.size >= MIN_CONTENT &&
+    b.tokens.size >= MIN_CONTENT &&
+    hasPolarity(a.tokens) === hasPolarity(b.tokens) &&
+    !sameProseDifferentFact(a.row, b.row) &&
+    classifyPair(a.tokens, b.tokens) !== "addition";
+
   for (let i = 0; i < pool.length; i++) {
+    const a = pool[i]!;
     for (let j = i + 1; j < pool.length; j++) {
-      const a = pool[i]!;
       const b = pool[j]!;
-      if (!sameConsolidationScope(a, b)) continue;
-      // Guards before the metric (docs/adr/0012): the floor never unions a
-      // pair the read path would refuse as a copy.
-      if (toks[i]!.size < MIN_CONTENT || toks[j]!.size < MIN_CONTENT) continue;
-      if (hasPolarity(toks[i]!) !== hasPolarity(toks[j]!)) continue;
-      if (sameProseDifferentFact(a, b)) continue;
-      if (classifyPair(toks[i]!, toks[j]!) === "addition") continue;
-      if (jaccard(toks[i]!, toks[j]!) >= min) union(i, j);
+      if (pairAllowed(a, b) && jaccard(a.tokens, b.tokens) >= min) union(i, j);
     }
   }
 
-  const groups = new Map<number, Memory[]>();
-  pool.forEach((m, i) => {
+  const groups = new Map<number, Member[]>();
+  pool.forEach((member, i) => {
     const root = find(i);
-    const g = groups.get(root) ?? [];
-    g.push(m);
-    groups.set(root, g);
+    const members = groups.get(root) ?? [];
+    members.push(member);
+    groups.set(root, members);
   });
-  return [...groups.values()]
-    .filter((g) => g.length >= minMembers && g.length <= maxMembers)
-    .sort((a, b) => cmpTs(a[0]!.ts, b[0]!.ts));
+  return (
+    [...groups.values()]
+      .filter((g) => g.length >= minMembers && g.length <= maxMembers)
+      // A third row can connect two rows whose direct edge was vetoed. Check
+      // every pair before offering a component as one consolidation.
+      .filter((g) =>
+        g.every((i, offset) =>
+          g.slice(offset + 1).every((j) => pairAllowed(i, j)),
+        ),
+      )
+      .map((g) => g.map((member) => member.row))
+      .sort((a, b) => cmpTs(a[0]!.ts, b[0]!.ts))
+  );
 }
 
 /**

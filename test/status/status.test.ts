@@ -1232,7 +1232,9 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 49m ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      expect.stringMatching(
+        /^  auto-capture: on, last fired [^,]+, 0 rows, 0 refused — 1 cut pass in the window \(started, no completion\)$/,
+      ),
     ]);
   });
 

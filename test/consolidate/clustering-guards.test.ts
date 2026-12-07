@@ -132,6 +132,24 @@ describe("the additive false positive never clusters", () => {
       expect(report.clusters).toBe(0);
     }
   });
+
+  test("an eligible third row cannot bridge two distinct build commands", () => {
+    const packaging = mem({
+      content:
+        'BabylonDocs packaging command: run "npm run build" from the repository root (package.json).',
+      scope: "BabylonDocs",
+    });
+    expect(clustersFor([BUILD, packaging])).toHaveLength(1);
+    expect(clustersFor([BUILDEX, packaging])).toHaveLength(1);
+
+    const report = proposeConsolidations(
+      [BUILD, BUILDEX, packaging],
+      new Map([[BUILD.ts, { count: 1, last: BUILD.ts, terms: [] }]]),
+      [{ terms: ["babylondocs", "build"], rows: [BUILD.ts] }],
+    );
+    expect(report.plans).toHaveLength(0);
+    expect(report.rowsAfter).toBe(3);
+  });
 });
 
 describe("a substitution pair folds only through the proven-reads replay", () => {
@@ -302,6 +320,14 @@ describe("the guard pins", () => {
         "the rate limiter reads its counters from redis db 4 with a five second eviction window",
     });
     expect(clustersFor([db3, db4])).toEqual([]);
+
+    const bridge = mem({
+      content:
+        "the rate limiter reads its counters from redis db 5 with five second eviction deadline",
+    });
+    expect(clustersFor([db3, bridge])).toHaveLength(1);
+    expect(clustersFor([db4, bridge])).toHaveLength(1);
+    expect(clustersFor([db3, db4, bridge])).toEqual([]);
   });
 
   test("MIN_CONTENT: rows under the content floor never cluster", () => {

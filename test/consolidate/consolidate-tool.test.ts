@@ -87,7 +87,11 @@ describe("memory_consolidate tool", () => {
       const rows = [
         { content: A, keyword: "cinnabar" },
         { content: B, keyword: "feldspar" },
-        { content: A + " locally", keyword: "vermillion" },
+        {
+          content:
+            "the arm64 build host compiles the flimflam pipeline with bun build and no extra flags",
+          keyword: "vermillion",
+        },
       ].slice(0, count);
       try {
         for (const { content, keyword } of rows) {

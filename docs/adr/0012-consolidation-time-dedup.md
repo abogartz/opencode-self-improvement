@@ -11,8 +11,10 @@ imported from `src/recall/dedupe.ts`, one predicate family two consumers):
 a row under the content floor never clusters, a pair whose negation polarity
 differs never clusters, a pair whose prose chunks match but whose numeric
 facts differ never clusters, and an additive pair — one side's tokens wholly
-contained in the other's — never clusters. The metric itself is unchanged:
-the content-only tokenizer, default floor 0.55. A cluster the ledger has
+contained in the other's — never clusters. Every pair in a connected group
+must pass these guards before the group can become a proposal. A group with
+an incompatible pair is left intact. The similarity metric is the
+content-only tokenizer, with a default floor of 0.55. A cluster the ledger has
 never read is reported as unmeasured — listed in the report and counted in
 `memory_status` — and is never merged on resemblance.
 
