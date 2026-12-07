@@ -1,12 +1,14 @@
 // append — split from src/memory.ts. Declaration bodies are unchanged.
+import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { memoryRoot } from "../../core/config/paths.ts";
 import { formatLine, parseLine } from "../../core/logfmt/format.ts";
 import { fileIdentity, writeAtomic } from "../../core/logfmt/publish.ts";
 import { getCurrent } from "../../core/state.ts";
 import { dateStr } from "../../core/time.ts";
 import { writeTarget } from "../../identity/repokey.ts";
+import { confineCertificate } from "../../recall/verify.ts";
 import { LOCK_WRITE, withStoreLock } from "../lock.ts";
 import {
   MAX_CONTENT_CHARS,
@@ -39,6 +41,14 @@ export interface AppendMemoryInput {
    * Normalised by appendMemory; junk drops the field only.
    */
   original?: string;
+  /**
+   * Premise certificate reference (verified tier, issue #681): a path relative
+   * to the memory root naming a script the render path runs at render time.
+   * Validated at this choke point — store-relative, confined to the root, an
+   * existing regular file; junk drops the field, never the row. Render-time
+   * confinement (recall/verify.ts) stays the enforcement point.
+   */
+  verify?: string;
   // "global" for explicit cross-project writes; imports may carry a validated
   // same-repo origin stamp (see portable.ts). Any missing value is resolved by
   // appendMemory against the live repo scope.
@@ -84,6 +94,33 @@ export class UnresolvedWriterError extends Error {
     this.name = "UnresolvedWriterError";
     this.sid = sid;
   }
+}
+
+// Write-time validation for the certificate reference (issue #681). TOTAL on
+// purpose, like the conflict fields and keywords: a junk or smuggled value
+// drops the field, never the row — the prose still deserved storage, it just
+// cannot be code-checked. This is hygiene, not a vouch: the store is editable
+// out-of-band, so the render path re-confines every reference
+// (recall/verify.ts) and never trusts that a writer validated.
+const MAX_VERIFY_CHARS = 256;
+
+function normalizeVerify(verify: unknown): string | undefined {
+  if (typeof verify !== "string") return undefined;
+  const v = verify.trim();
+  if (!v || v.length > MAX_VERIFY_CHARS) return undefined;
+  if (flattenMemoryText(v) !== v) return undefined;
+  if (isAbsolute(v) || v.split(/[\\/]/).includes("..")) return undefined;
+  const confined = confineCertificate(v);
+  if (!confined) return undefined;
+  try {
+    // A directory, fifo or device is not a certificate, and the render path
+    // would refuse one too: the writer must not store a reference the engine
+    // cannot run.
+    if (!statSync(confined).isFile()) return undefined;
+  } catch {
+    return undefined;
+  }
+  return v;
 }
 
 // Append a durable memory. GATE-4 promotions and the viewer's edit/restore-entry
@@ -140,6 +177,10 @@ export async function appendMemory(
     );
   }
   const content = redactSecrets(input.content);
+  // The certificate reference passes the same choke-point gate as every field
+  // (issue #681): every producer — capture, gate, viewer, a future bulk path —
+  // gets the same validation, so none can inherit an unvalidated field.
+  const verify = normalizeVerify(input.verify);
   // Repo stamp at the single write choke point: gated writes plus viewer edits
   // and restore-entry writes all pass through here. Explicit "global" survives;
   // an unscoped process (viewer) stamps nothing = global. Session identity wins
@@ -220,6 +261,7 @@ export async function appendMemory(
           status: input.status,
           ...conflict,
           ...(original ? { original } : {}),
+          ...(verify ? { verify } : {}),
           repo,
           repoPath,
         });

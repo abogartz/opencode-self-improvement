@@ -50,7 +50,10 @@ import {
   parseCandidatesDecoded,
   parseModelRef,
 } from "../capture/candidates.ts";
-import { claimVerdictFromContent } from "../capture/checked.ts";
+import {
+  claimVerdictFromContent,
+  materializePremiseCertificate,
+} from "../capture/checked.ts";
 import {
   findGuidedQuotes,
   mergeGuidedCandidates,
@@ -890,14 +893,13 @@ export function configureAutoCapture(
           // it) that names a constant the tree also names is checked before it
           // is stored. Only a contradiction refuses; "undecidable" is the
           // transport case and keeps the row, labelled.
+          const claimRepoDir =
+            captureReader.kind === "repo"
+              ? captureReader.scope.path
+              : undefined;
           const claim = c.guided
             ? { verdict: "undecidable" as const }
-            : claimVerdictFromContent(
-                captureReader.kind === "repo"
-                  ? captureReader.scope.path
-                  : undefined,
-                c.content,
-              );
+            : claimVerdictFromContent(claimRepoDir, c.content);
           const verdict = claim.verdict;
           if (verdict === "contradicts") {
             await recordBestEffort(
@@ -918,6 +920,15 @@ export function configureAutoCapture(
             );
             continue;
           }
+          // Verified-tier writer (issue #681): an agreed numeric claim also
+          // earns a render-time premise certificate — the engine materialises
+          // the check script (catalog: numeric-claim) and the row carries its
+          // store-relative reference. A claim outside the catalog keeps the
+          // row plain; the write choke point validates whatever rides through.
+          const premiseCert = materializePremiseCertificate(
+            claimRepoDir,
+            claim,
+          );
           const original = c.original;
           const durable: string[] = [];
           let outcome: Awaited<ReturnType<typeof runWriteGate>>;
@@ -936,6 +947,7 @@ export function configureAutoCapture(
                 // renders it so the user's exact words ride the next session's
                 // request bytes.
                 ...(original ? { original } : {}),
+                ...(premiseCert ? { verify: premiseCert } : {}),
                 tags: [
                   AUTO_CAPTURE_TAG,
                   // the ONE case that earns `[code-checked]` — an inferred

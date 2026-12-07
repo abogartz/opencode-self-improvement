@@ -121,12 +121,19 @@ export interface Memory {
   ref?: string;
   claim?: string;
   klass?: "spec" | "behavior";
-  // Verified-memory surface (POC): a row may carry a certificate (a path
-  // relative to the memory root, confined to the store at run time) that
-  // injection runs at render time under a cost gate. Read-only is a convention
-  // the script author keeps; the engine does not measure it. Passing tags the
-  // row [code-checked]; failure renders a flagged STALE line, mirroring the
-  // contradiction surface. Absent = plain guidance, checked by nothing.
+  // Verified-memory surface: a row may carry a premise certificate — a path
+  // relative to the memory root that injection runs at render time under a
+  // cost gate. The writer (issue #681): capture's numeric-agrees path
+  // materialises an engine-owned check script under the store root
+  // (capture/checked.ts), and appendMemory validates the reference at the
+  // single write choke point — store-relative, confined to the root, an
+  // existing regular file; junk drops the field, never the row. That
+  // validation is hygiene, not a vouch: the store is editable out-of-band, so
+  // render-time confinement (recall/verify.ts) stays the enforcement point.
+  // Passing tags the row [code-checked]; failure renders a flagged STALE line,
+  // mirroring the contradiction surface. Absent = plain guidance, checked by
+  // nothing. Read-only is a convention the script author keeps; the engine
+  // does not measure it.
   verify?: string;
   // Verbatim user utterance behind a guided row, written by capture after a
   // substring check against the transcript the capture model saw. Injection

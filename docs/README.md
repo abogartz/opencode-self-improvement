@@ -38,6 +38,9 @@ is the map. A new document anywhere under `docs/` must gain a line below —
 - [Contradiction authority: the code check and its limits](internals/contradiction-authority.md) —
   maintainers: how the plugin decides when what you said and what the code
   says disagree.
+- [Premise certificates: the verified-memory tier](internals/premise-certificates.md) —
+  maintainers: what writes a certificate, what the `[code-checked]` vouch
+  means, and why every failure mode renders the row plain.
 - [Write gates and promotion evidence](internals/write-gates.md) — maintainers: how a
   memory claim is checked before it lands, the way a pull request is.
 - [Repo scoping: identity, visibility and write refusal](internals/repo-scoping.md) —
