@@ -77,7 +77,7 @@ Everything else goes in the object form of the plugin entry — capture options,
 
 At turn-end and compaction, auto-capture can use a model call to propose up to `captureMax` candidates (default 3), through the same write gates as manual saves, with a 5-minute cooldown per session and trigger. An invalid `captureModel` disables it with a startup warning; the setting expects `provider/id`. Prefer a `captureModel` that does not think: one recorded call (n=1, cache excluded) on seat `evo/Qwen3.8-Flash-Next-UD-Q4_K_XL` decoded 1,232 completion tokens for a ~1,200-token prompt, only ~343 of them the JSON answer — one call's shape, not a cost claim.
 
-It also fires mid-session, on a cadence: after `captureEveryNTurns` usage receipts that are new to the session's accounting have counted, a capture pass runs. The default is 5 — the cadence the knob was benchmarked at, in issue #666. What counts as one receipt differs by adapter, so 5 is not 5 turns on any of them. The full row, including how to turn the trigger off (`0`), is in [docs/reference/options.md](docs/reference/options.md).
+It also fires mid-session, on a cadence: after `captureEveryNTurns` usage receipts that are new to the session's accounting have counted, a capture pass runs. The default is 5 — the cadence the knob was benchmarked at, in issue #666. What counts as one receipt differs by adapter, so 5 is not 5 turns on any of them. The full row, including how to turn the trigger off (`0`, on every adapter), is in [docs/reference/options.md](docs/reference/options.md).
 
 Auto-capture is on by default and sends conversation content to your configured model — reasoning excluded, credentials best-effort scrubbed — until you set `autoCapture` to `false`.
 

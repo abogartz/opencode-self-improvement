@@ -181,16 +181,33 @@ describe("Pi native normalization", () => {
     await Bun.write(file, JSON.stringify({ captureEveryNTurns: true }));
     expect(() =>
       memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" }),
-    ).toThrow("captureEveryNTurns must be a positive integer");
+    ).toThrow("captureEveryNTurns must be a non-negative integer");
     await Bun.write(file, JSON.stringify({ captureEveryNTurns: "abc" }));
     expect(() =>
       memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" }),
-    ).toThrow("captureEveryNTurns must be a positive integer");
+    ).toThrow("captureEveryNTurns must be a non-negative integer");
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: -1 }));
+    expect(() =>
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" }),
+    ).toThrow("captureEveryNTurns must be a non-negative integer");
     await Bun.write(file, JSON.stringify({ captureEveryNTurns: 5 }));
     expect(
       memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" })
         .captureEveryNTurns,
     ).toBe(5);
+    // 0 is the documented off switch (docs/reference/options.md): it passes
+    // the config layer untouched, in number and string form, and the shared
+    // parse (src/runtime/capture.ts) is what turns the trigger off with it.
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: 0 }));
+    expect(
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" })
+        .captureEveryNTurns,
+    ).toBe(0);
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: "0" }));
+    expect(
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" })
+        .captureEveryNTurns,
+    ).toBe("0");
     // Absent stays absent at the config layer: the shared parse
     // (src/runtime/capture.ts) defaults it on at 5, so every adapter
     // gets the same default.

@@ -40,10 +40,11 @@ export function memoryOptions(
     if (options[key] !== undefined && typeof options[key] !== "boolean")
       throw new Error(`${host.name} memory option ${key} must be boolean`);
   }
-  // captureEveryNTurns is not a boolean: it must be a positive integer (a
-  // numeric string is accepted, as everywhere else), and a boolean here
-  // would coerce to one - Number(true) === 1, the most aggressive cadence -
-  // without an error.
+  // captureEveryNTurns is not a boolean: 0 is the documented off switch
+  // (docs/reference/options.md), and every other present value must be a
+  // positive integer (a numeric string is accepted, as everywhere else).
+  // A boolean here would coerce to one - Number(true) === 1, the most
+  // aggressive cadence - without an error.
   // Absent, the key is left alone: the shared parse (src/runtime/capture.ts)
   // defaults it on at 5, so every adapter gets the same default.
   const cadence = options.captureEveryNTurns;
@@ -52,9 +53,9 @@ export function memoryOptions(
       typeof cadence === "number" || typeof cadence === "string"
         ? Number(cadence)
         : Number.NaN;
-    if (!Number.isSafeInteger(value) || value <= 0)
+    if (!Number.isSafeInteger(value) || value < 0)
       throw new Error(
-        `${host.name} memory option captureEveryNTurns must be a positive integer`,
+        `${host.name} memory option captureEveryNTurns must be a non-negative integer (0 is the off switch)`,
       );
   }
   return options;
