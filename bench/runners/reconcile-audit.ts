@@ -39,9 +39,10 @@ import { join } from "node:path";
 // --- the contract, as constants -------------------------------------------
 
 // Inspect simple command heads. Quoted text and escaped characters are
-// opaque when looking for shell separators.
+// opaque when looking for shell separators; a bare newline separates
+// commands the way `;` does.
 const SHELL_SEPARATORS =
-  /'(?:[^']*)'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]|&&|\|\||[;|]/g;
+  /'(?:[^']*)'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]|&&|\|\||[;|\n]/g;
 const PROBE_EXECUTION =
   /^(?:[^\s;|]*\/)?(?:timeout[ \t]+\d+(?:\.\d+)?[smhd]?[ \t]+(?:[^\s;|]*\/)?)?(?:python3?[ \t]+(?:-c|-m[ \t]+pytest|(?:[^\s;|]*\/)?runtests\.py)|pytest)(?=\s|$)/;
 
@@ -194,7 +195,8 @@ export function detectProbeExecution(command: string): boolean {
       part[0] !== "&&" &&
       part[0] !== "||" &&
       part[0] !== "|" &&
-      part[0] !== ";"
+      part[0] !== ";" &&
+      part[0] !== "\n"
     )
       continue;
     if (
@@ -211,14 +213,20 @@ export function detectProbeExecution(command: string): boolean {
   );
 }
 
-// The sequential parts of an invocation: the segments joined by &&, ||, or ;.
-// Pipes stay inside their segment: a pipeline prints one output stream, its
-// last command's stdout.
+// The sequential parts of an invocation: the segments joined by &&, ||, ;,
+// or a bare newline. Pipes stay inside their segment: a pipeline prints one
+// output stream, its last command's stdout.
 function sequentialSegments(command: string): string[] {
   const segments: string[] = [];
   let start = 0;
   for (const part of command.matchAll(SHELL_SEPARATORS)) {
-    if (part[0] !== "&&" && part[0] !== "||" && part[0] !== ";") continue;
+    if (
+      part[0] !== "&&" &&
+      part[0] !== "||" &&
+      part[0] !== ";" &&
+      part[0] !== "\n"
+    )
+      continue;
     segments.push(command.slice(start, part.index));
     start = part.index + part[0].length;
   }

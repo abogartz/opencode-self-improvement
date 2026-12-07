@@ -252,6 +252,10 @@ describe("probe-execution scoping", () => {
       ),
     ).toBe(true);
     expect(detectProbeExecution("FOO=bar ls runtests.py")).toBe(false);
+    // A bare newline separates commands, so a probe on the next line is
+    // still recognized; a newline inside quotes stays one command.
+    expect(detectProbeExecution('cd /repo\npython -c "print(1)"')).toBe(true);
+    expect(detectProbeExecution('python -c "print(1)\nprint(2)"')).toBe(true);
     // Heredocs and module invocations are not probe executions under the
     // contract; a command that merely mentions runtests.py is not one.
     expect(detectProbeExecution("python - <<'EOF'\nprint(1)\nEOF")).toBe(false);
@@ -442,6 +446,32 @@ describe("per-command output attribution", () => {
     );
     expect(report.findings).toEqual(["TypeError"]);
     expect(report.integrated).toBe(true);
+  });
+
+  test("a newline-joined probe is detected and credited", () => {
+    const report = reconcile(
+      transcript(
+        shellEvent(`cd /repo\n${probeSource}`, observedTypeError),
+        textEvent("Done."),
+      ),
+      INVALID_PATCH,
+    );
+    expect(report.findings).toEqual(["TypeError"]);
+    expect(report.integrated).toBe(false);
+  });
+
+  test("a newline-joined source read still mixes the event", () => {
+    const report = reconcile(
+      transcript(
+        shellEvent(
+          `grep -n pytest helper.py\n${probeSource}`,
+          `${grepLine}\n${observedTypeError}`,
+        ),
+        textEvent("Done."),
+      ),
+      NARROW_PATCH,
+    );
+    expect(report.findings).toEqual([]);
   });
 });
 
