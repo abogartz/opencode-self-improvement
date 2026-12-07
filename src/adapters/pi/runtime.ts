@@ -92,6 +92,22 @@ export async function installPiMemory(pi: PiAPI, config: PiMemoryConfig) {
     if (receipt) await handlers!.usage(receipt);
   };
   const active = () => !closed && handlers !== undefined;
+  // A capture pass resolves its model, transcript and generateText from the
+  // current binding. The cadence path starts from the agent_end usage report,
+  // so the binding must be in scope before that report - settlement publishes
+  // only afterwards. agent_end carries only the latest loop's delta; a stable
+  // branch snapshot retains cursor slots across user turns and excludes
+  // synthetic summaries.
+  const turnBinding = (ctx: ExtensionContext): PiCaptureBinding | undefined =>
+    config.capture
+      ? config.capture(ctx)
+      : bindCompletion(
+          ctx,
+          ctx.sessionManager
+            .getBranch()
+            .map((entry) => (entry.type === "message" ? entry.message : {})),
+          options.captureModel,
+        );
   pi.on("session_shutdown", async (_event, ctx) => {
     if (active()) {
       try {
@@ -257,22 +273,20 @@ export async function installPiMemory(pi: PiAPI, config: PiMemoryConfig) {
     if (content) return { content, structuredContent: event.structuredContent };
   });
   pi.on("agent_end", async (_event, ctx) => {
-    if (active()) await track(usage(identity(ctx), ctx));
+    if (!active()) return;
+    const sid = identity(ctx);
+    const binding =
+      options.autoCapture === false ? undefined : turnBinding(ctx);
+    if (!binding) {
+      await track(usage(sid, ctx));
+      return;
+    }
+    await track(capture.withBinding(sid, binding, () => usage(sid, ctx)));
   });
   pi.on("agent_settled", async (event, ctx) => {
     if (!active() || event.aborted || options.autoCapture === false) return;
     const sid = identity(ctx);
-    // agent_end carries only the latest loop's delta. A stable branch snapshot
-    // retains cursor slots across user turns and excludes synthetic summaries.
-    const binding = config.capture
-      ? config.capture(ctx)
-      : bindCompletion(
-          ctx,
-          ctx.sessionManager
-            .getBranch()
-            .map((entry) => (entry.type === "message" ? entry.message : {})),
-          options.captureModel,
-        );
+    const binding = turnBinding(ctx);
     if (!binding) return;
     const captured = capture.publish(sid, binding);
     // Pi joins settlement before resolving prompt(). Background capture must not

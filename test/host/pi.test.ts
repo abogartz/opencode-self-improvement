@@ -244,3 +244,69 @@ describe("Pi native normalization", () => {
     }
   });
 });
+
+describe("Pi capture cadence", () => {
+  const captureEveryNTurns = 5;
+
+  test("replayed cumulative usage cannot start a capture", async () => {
+    const d = await piRuntimeDriver({
+      directory: store.root,
+      options: { autoCapture: true, captureEveryNTurns },
+    });
+    try {
+      for (let i = 0; i < captureEveryNTurns; i++) {
+        await d.emit("usage", {
+          sessionID: "cadence-replay",
+          input: 20,
+          read: 0,
+          write: 0,
+          output: 10,
+        });
+      }
+    } finally {
+      await d.close();
+    }
+    expect(readEvidenceLog().filter((row) => row.trigger === "turn")).toEqual(
+      [],
+    );
+  });
+
+  test("the fifth completed request captures with Pi's bound transcript", async () => {
+    const d = await piRuntimeDriver({
+      directory: store.root,
+      options: { autoCapture: true, captureEveryNTurns },
+    });
+    const sid = "cadence-bound";
+    d.transcripts.set(sid, [
+      {
+        role: "user",
+        text: "Remember that the nightly archive job keeps fourteen days of tarballs. We finished reviewing the archive and importer configuration, checked the deployment procedure, and confirmed that this operational constraint should be retained for future maintenance sessions.",
+      },
+    ]);
+    try {
+      for (let completed = 1; completed <= captureEveryNTurns; completed++) {
+        d.setCompletedRequests(sid, completed);
+        await d.turnEnd(sid);
+        if (completed < captureEveryNTurns) {
+          expect(readEvidenceLog().some((row) => row.trigger === "turn")).toBe(
+            false,
+          );
+        }
+      }
+    } finally {
+      await d.close();
+    }
+
+    const finished = readEvidenceLog().filter(
+      (row) => row.ev === "auto_capture_finish",
+    );
+    expect(
+      finished.some(
+        (row) => row.trigger === "idle" && row.reason === "completed",
+      ),
+    ).toBe(true);
+    expect(
+      finished.filter((row) => row.trigger === "turn").map((row) => row.reason),
+    ).toEqual(["completed"]);
+  });
+});
