@@ -1,12 +1,14 @@
 #!/bin/sh
 # Local push gate: runs the full merge gate (typecheck, lint, unit, terminal
 # smoke + BDD on a real isolated opencode host) before anything leaves the
-# machine. This is the only check a direct push gets: ci.yml has no push
-# trigger, so skipping means no CI runs for this push and the change stays
-# unverified until a pull request is opened for it.
+# machine. This is the only check a direct push gets: ci.yml runs CI on
+# pushes to main only, and a direct push lands on a non-main branch (the
+# ruleset blocks direct pushes to main), so skipping means no CI runs for
+# this push and the change stays unverified until a pull request is opened
+# for it.
 # Emergency override: SKIP_GATE=1 git push
 if [ "${SKIP_GATE:-0}" = "1" ]; then
-  echo "merge-gate: SKIPPED via SKIP_GATE=1 — no CI runs for this push; unverified until a pull request is opened"
+  echo "merge-gate: SKIPPED via SKIP_GATE=1 — no CI runs for a non-main push; unverified until a pull request is opened"
   exit 0
 fi
 bun run gate || {
