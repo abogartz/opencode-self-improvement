@@ -437,4 +437,19 @@ describe("frontier channel (systemDigest)", () => {
     expect(block).toContain("[code-checked]");
     expect(block).toContain("premise certificate:");
   });
+
+  test("a budget the header alone exhausts skips certificate execution", async () => {
+    const ran = join(root, "cert-ran");
+    writeFileSync(
+      join(memoryRoot(), "record.sh"),
+      `#!/bin/sh\ntouch '${ran}'\nexit 0\n`,
+    );
+    seedRow(row({ verify: "record.sh", status: "open" }));
+    const output: TransformOutput = { system: [] };
+    await systemDigest({ sessionID: SID }, output, { frontierBudget: 10 });
+    const block = output.system.join("\n");
+    expect(block).toContain("## Open threads (frontier)");
+    expect(block).toContain("open thread omitted");
+    expect(existsSync(ran)).toBe(false);
+  });
 });

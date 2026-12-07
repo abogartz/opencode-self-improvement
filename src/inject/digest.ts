@@ -11,7 +11,7 @@ import { bracketList } from "../core/logfmt/format.ts";
 import { recentConvergenceSummary } from "../capture/triggers.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
-import { cappedFrontier } from "./budget.ts";
+import { cappedFrontier, FRONTIER_HEADER } from "./budget.ts";
 import { certificatesFor } from "../recall/verify.ts";
 import { type TransformOutput } from "./pull.ts";
 
@@ -81,10 +81,17 @@ export async function systemDigest(
   // pull, and the compaction anchor call. At most
   // OPEN_THREAD_LIMIT spawns per session's first frontier prompt.
   const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
-  const verifyRendered = certificatesFor(open, repoDir);
+  const budget = opts.frontierBudget ?? frontierBudget();
+  // When the budget cannot hold even the header line, no row can ride the
+  // frontier, so skip the certificate pass: verification latency must never
+  // ride a prompt build whose rows will all be omitted anyway.
+  const verifyRendered =
+    budget > FRONTIER_HEADER.length
+      ? certificatesFor(open, repoDir)
+      : new Map<Memory, Memory>();
   const frontier = cappedFrontier(
     open.map((m) => verifyRendered.get(m) ?? m),
-    opts.frontierBudget ?? frontierBudget(),
+    budget,
   );
   output.system.push(`\n${frontier.block}`);
 
