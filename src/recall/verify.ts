@@ -1,7 +1,11 @@
 // Verified-memory surface: run a row's certificate at render time. This
 // is the executable generalization of the contradiction surface — instead of a
 // constant the check reads out of the tree (findConstant), the row names a
-// script that asserts its own preconditions still hold. Three rules are
+// script that asserts its own preconditions still hold. Execution itself is
+// opt-in: nothing in the store runs unless OPENCODE_MEMORY_ALLOW_CERT_EXEC is
+// truthy in the plugin process's own environment — the check rides the shared
+// executor every certificate passes through, read per call, so a row carrying
+// a certificate renders plain until the operator grants it. Three rules are
 // inherited from the contradiction surface and from DCM's cost gate:
 //   1. read-only is a CONVENTION the script author keeps, not a property the
 //      engine measures. The engine confines the script path to the memory root
@@ -37,7 +41,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { memoryRoot } from "../core/config/paths.ts";
+import { allowCertExec, memoryRoot } from "../core/config/paths.ts";
 import { CODE_CHECKED_TAG } from "../core/tags.ts";
 import { type Memory } from "../store/model/memory.ts";
 
@@ -195,6 +199,12 @@ function executeCertificateContent(
   repoDir: string,
   timeoutMs: number,
 ): { verdict: VerifyVerdict | null; spentMs: number } {
+  // Operator opt-in gate, read from the plugin process's environment per
+  // call. Every execution path passes through here — the single-row runner
+  // and certificatesFor's batch fan-out alike — so this one check covers
+  // every render channel; off by default, no certificate runs.
+  if (!allowCertExec()) return { verdict: null, spentMs: 0 };
+
   const dir = mkdtempSync(join(tmpdir(), "osi-cert-"));
   try {
     const tmp = join(dir, "cert.sh");

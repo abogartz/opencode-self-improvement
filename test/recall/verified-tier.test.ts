@@ -61,6 +61,9 @@ let evilRan: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "osi-verified-"));
   process.env.OPENCODE_MEMORY_DIR = join(root, "memory");
+  // The suite exercises the engine UNDER opt-in: every certificate it seeds
+  // must run. The default-off behaviour is pinned in its own describe.
+  process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = "1";
   mkdirSync(memoryRoot(), { recursive: true });
   repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
@@ -79,6 +82,7 @@ afterEach(() => {
   resetSessionScopes();
   delete process.env.OPENCODE_MEMORY_DIR;
   delete process.env.OSI_LEAK_MARKER;
+  delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
   removeStore(root);
 });
 
@@ -544,5 +548,52 @@ describe("backgrounded children (file-backed stdio)", () => {
     const m = row({ verify: "bg.sh" });
     const rendered = certificatesFor([m], repo);
     expect(rendered.get(m)?.tags).toContain(CODE_CHECKED_TAG);
+  });
+});
+
+describe("operator opt-in gate (OPENCODE_MEMORY_ALLOW_CERT_EXEC)", () => {
+  test("a generated, saved certificate vouches under opt-in and renders plain without it", async () => {
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(
+      join(repo, "src", "config.ts"),
+      "export const VAT_BPS = 2150;\n",
+    );
+    const hit = claimVerdictFromContent(
+      repo,
+      "the VAT rate constant VAT_BPS is 2150 basis points",
+    );
+    expect(hit.verdict).toBe("agrees");
+    const name = materializePremiseCertificate(repo, hit);
+    expect(name).toBeTruthy();
+    const { line } = await appendMemory(
+      {
+        type: "decision",
+        scope: "certs",
+        content: "the VAT rate constant VAT_BPS is 2150 basis points",
+        sessionID: SID,
+        verify: name,
+      },
+      { receipt: true },
+    );
+    expect(line).toContain("verify=");
+    const rows = (await loadAll()).filter((m) => m.verify);
+    expect(rows).toHaveLength(1);
+    // The batch render path runs the certificate and the row earns the badge.
+    const rendered = certificatesFor(rows, repo);
+    expect(rendered.get(rows[0])?.tags).toContain(CODE_CHECKED_TAG);
+    // The opt-in is read per call: flip it off and the same rows render
+    // plain — the certificate never runs, the badge never attaches.
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    expect(certificatesFor(rows, repo).size).toBe(0);
+  });
+
+  test("default off: the certificate never runs, on any path", () => {
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    seedCerts();
+    const marker = join(root, "gate-ran");
+    writeCert("gate.sh", `touch '${marker}'\nexit 0`);
+    expect(runCertificate("gate.sh", repo)).toBeNull();
+    expect(certificatesFor([row({ verify: "gate.sh" })], repo).size).toBe(0);
+    expect(existsSync(marker)).toBe(false);
   });
 });

@@ -70,6 +70,17 @@ export function allowOutsideStorePaths(): boolean {
   return /^(1|true|yes|on)$/i.test(raw.trim());
 }
 
+// Same operator-only convention for the verified-memory tier: when truthy, a
+// row's `verify` field runs its certificate script at render time. Off by
+// default. Read from the plugin process's own environment at call time, so a
+// model cannot grant it to itself. The check rides the shared executor in
+// src/recall/verify.ts, so every render channel is covered.
+export function allowCertExec(): boolean {
+  const raw = process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+  if (!raw) return false;
+  return /^(1|true|yes|on)$/i.test(raw.trim());
+}
+
 export function canonicalFile(): string {
   return join(memoryRoot(), "canonical.logfmt");
 }

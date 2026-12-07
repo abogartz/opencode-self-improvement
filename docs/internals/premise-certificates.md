@@ -7,6 +7,13 @@ the row was captured. The verified tier re-checks that premise at render time
 it. A row that fails the check renders STALE with the script's own message;
 a row whose certificate cannot run renders plain.
 
+Execution is opt-in: a certificate runs only when
+OPENCODE_MEMORY_ALLOW_CERT_EXEC is truthy in the plugin process's own
+environment. The check rides the shared executor every certificate passes
+through, so it covers every render channel, and it is read per call — off by
+default, a row carrying a certificate renders plain until the operator grants
+it.
+
 ## What produces a certificate
 
 Two sources, both engine-side:
