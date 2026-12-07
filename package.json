@@ -7,8 +7,8 @@
     ".": "./index.ts",
     "./host": "./src/host/index.ts",
     "./status": "./src/status/index.ts",
-    "./tui": "./src/adapters/opencode/tui/panel.tsx",
-    "./oh-my-pi": "./src/adapters/oh-my-pi/extension.ts",
+    "./tui": "./tui.ts",
+    "./oh-my-pi": "./oh-my-pi.ts",
     "./pi": "./src/adapters/pi/extension.ts"
   },
   "omp": {

@@ -111,9 +111,7 @@ async function installation(packaging: "bundled" | "external") {
   const packed = await Bun.file(join(installed, "package.json")).json();
   expect(packed.omp).toEqual(manifest.omp);
   expect(packed.exports["."]).toBe("./index.ts");
-  expect(packed.exports["./oh-my-pi"]).toBe(
-    "./src/adapters/oh-my-pi/extension.ts",
-  );
+  expect(packed.exports["./oh-my-pi"]).toBe("./oh-my-pi.ts");
   expect(
     await Bun.file(
       join(installed, "integration/oh-my-pi/capture-extension.ts"),

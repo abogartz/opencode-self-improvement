@@ -15,8 +15,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  MIN_BUN,
   bunFloorRefusal,
+  MIN_BUN,
   parseBunVersion,
 } from "../../src/core/runtime.ts";
 
@@ -109,6 +109,14 @@ test("the oh-my-pi forwarder under the current bun stays silent", async () => {
   expect(logged).toEqual([]);
 });
 
+test("both TUI entries export the real panel on current Bun", async () => {
+  const { default: panel } = await import(
+    "../../src/adapters/opencode/tui/panel.tsx"
+  );
+  expect((await import("../../tui.ts")).default).toBe(panel);
+  expect((await import("opencode-self-improvement/tui")).default).toBe(panel);
+});
+
 const OLD_BUN = process.env.OSI_OLD_BUN;
 const oldBinaryReady = OLD_BUN !== undefined && existsSync(OLD_BUN);
 // Only spawned behind oldBinaryReady, which proves OLD_BUN is a string.
@@ -194,6 +202,45 @@ process.stdout.write(lines.join("\\n") + "\\n");
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    });
+
+    test.each([
+      ["loose TUI entry", join(REPO, "tui.ts")],
+      ["packaged TUI entry", "opencode-self-improvement/tui"],
+    ])(
+      "%s diagnoses old Bun and exports an inert definition",
+      (_name, entry) => {
+        const probe = `
+const { default: panel } = await import(${JSON.stringify(entry)});
+if (panel.id !== "self-improvement.tui" || typeof panel.setup !== "function")
+  throw new Error("expected a TUI definition");
+await panel.setup({});
+`;
+        const r = run([binary, "--eval", probe], REPO);
+        expect(r.exit, r.stderr).toBe(0);
+        expect(r.stderr.trim().split("\n")).toHaveLength(1);
+        expect(r.stderr).toContain("below the supported minimum");
+      },
+    );
+
+    test("the public oh-my-pi factory returns an inert extension on old Bun", () => {
+      const r = run(
+        [
+          binary,
+          "--eval",
+          `
+import { createOhMyPiMemory } from "opencode-self-improvement/oh-my-pi";
+const extension = createOhMyPiMemory({ options: { autoCapture: false } });
+if (typeof extension !== "function")
+  throw new Error("expected a synchronous factory");
+await extension({});
+`,
+        ],
+        REPO,
+      );
+      expect(r.exit, r.stderr).toBe(0);
+      expect(r.stderr.trim().split("\n")).toHaveLength(1);
+      expect(r.stderr).toContain("below the supported minimum");
     });
 
     test("the oh-my-pi manifest entry refuses, prints once, registers nothing", () => {
