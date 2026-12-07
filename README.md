@@ -73,7 +73,7 @@ Zero configuration is the default.
 | `injectBudget` | `1200` | Character cap on the injected relevance block and each contextual pull. |
 | `frontierBudget` | `3 × injectBudget` | Character cap on the session-start open-threads block. A thread longer than the budget is not injected and is reported as omitted. |
 
-Everything else goes in the object form of the plugin entry — capture options, `contradictionSurface`, `notifyBlocked`, the contextual pull's scope — documented in [docs/reference/options.md](docs/reference/options.md). Read [docs/reference/flags.md](docs/reference/flags.md) before flipping `OPENCODE_MEMORY_DEDUP`, `OPENCODE_MEMORY_SYMPTOM` or `OPENCODE_MEMORY_QUERY_GATE` — each switches off behaviour a measurement decided.
+Everything else goes in the object form of the plugin entry — capture options, `contradictionSurface`, `notifyBlocked`, the contextual pull's scope — documented in [docs/reference/options.md](docs/reference/options.md). Read [docs/reference/flags.md](docs/reference/flags.md) before flipping `OPENCODE_MEMORY_DEDUP`, `OPENCODE_MEMORY_SYMPTOM`, `OPENCODE_MEMORY_ORDER` or `OPENCODE_MEMORY_QUERY_GATE` — each switches off behaviour a measurement decided.
 
 ## Auto-capture
 

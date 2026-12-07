@@ -16,3 +16,4 @@ opening the file.
 | 0008 | [Availability verdicts tag rows; they never refuse them](0008-availability-tags-not-refusals.md) | superseded (2026-11) | —      | [0009](0009-availability-refusals-under-the-hardened-matcher.md) |
 | 0009 | [Availability verdicts refuse capture candidates, under the hardened matcher](0009-availability-refusals-under-the-hardened-matcher.md) | accepted (2026-11) | [0008](0008-availability-tags-not-refusals.md) | —             |
 | 0010 | [The store locks through `node:sqlite`; the engine loads on Node and on Bun](0010-node-store-lock-node-and-bun-runtimes.md) | accepted (2026-11) | —          | —             |
+| 0011 | [Order-shape enforcement at the write gate for auto-captured rows](0011-order-shape-at-the-write-gate.md) | accepted (2026-12) | —          | —             |
