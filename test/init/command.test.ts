@@ -30,8 +30,8 @@ afterEach(() => {
   removeStore(root);
 });
 
-describe("ensureInitCommand", () => {
-  test.each(["repo-init", "memory-report"])(
+describe("OpenCode command installation", () => {
+  test.each(["repo-init", "memory-report", "review-memories"])(
     "fresh /%s installation retains its description frontmatter",
     async (name) => {
       const target = await ensureCommand(name);
@@ -53,6 +53,19 @@ describe("ensureInitCommand", () => {
     const target = join(commandsDirPath, "repo-init.md");
     expect(existsSync(target)).toBe(true);
     expect(readFileSync(target, "utf8")).toContain("memory_init");
+  });
+
+  test("installs /review-memories at startup and preserves later edits", async () => {
+    const target = join(commandsDirPath, "review-memories.md");
+    const plugin = await loadPlugin(process.cwd());
+    try {
+      expect(readFileSync(target, "utf8")).toContain("memory_remember");
+      writeFileSync(target, "# edited review\n");
+      expect(await ensureCommand("review-memories")).toBeNull();
+      expect(readFileSync(target, "utf8")).toBe("# edited review\n");
+    } finally {
+      await plugin.cleanup();
+    }
   });
 
   test("does not overwrite an existing command (write-if-missing)", async () => {
