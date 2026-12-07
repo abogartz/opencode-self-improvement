@@ -45,7 +45,7 @@ export async function compactionAnchor(
   if (!rows.length) return "";
   // The anchor renders rows itself (formatMemory below), so it runs the
   // verified tier here too: a STALE or verified row must not ride the
-  // compaction summary plain (issue #684). At most `limit` spawns per
+  // compaction summary plain. At most `limit` spawns per
   // compaction — the same cost class injection already pays per prompt.
   const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
   const verifyRendered = certificatesFor(rows, repoDir);

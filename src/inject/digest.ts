@@ -78,7 +78,7 @@ export async function systemDigest(
 
   // The frontier renders rows itself (inside cappedFrontier), so it runs the
   // verified tier here too — the same helper injection, the recall tool, the
-  // pull, and the compaction anchor call (issue #684). At most
+  // pull, and the compaction anchor call. At most
   // OPEN_THREAD_LIMIT spawns per session's first frontier prompt.
   const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
   const verifyRendered = certificatesFor(open, repoDir);
