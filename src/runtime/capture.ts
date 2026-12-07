@@ -920,7 +920,7 @@ export function configureAutoCapture(
             );
             continue;
           }
-          // Verified-tier writer (issue #681): an agreed numeric claim also
+          // Verified-tier writer: an agreed numeric claim also
           // earns a render-time premise certificate — the engine materialises
           // the check script (catalog: numeric-claim) and the row carries its
           // store-relative reference. A claim outside the catalog keeps the

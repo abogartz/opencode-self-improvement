@@ -54,8 +54,14 @@ delivered.
 - **The cost gate does not assume the child's cooperation** (R8): the
   ceiling kills with SIGKILL, which a trapping script cannot survive. A
   certificate that ignores SIGTERM died at the gate in the measured repro
-  (8018ms block before the fix; ~5s after). Orphaned grandchildren of a
-  killed script may outlive the kill; the render never waits for them.
+  (8018ms block before the fix; ~5s after). The child's output is
+  redirected to a file, not a pipe: the render waits for the certificate's
+  exit and for nothing else, so a process the certificate backgrounds — or
+  an orphan of a killed script — may outlive the render and cannot hold it.
+  The pipe shape this replaced did exactly that: measured, a
+  `sleep 6 & exit 0` certificate cost the render 5004-5006ms and its vouch,
+  because the spawn waited for stdio close. The gate still prices a direct
+  child that overruns: it costs the full gate and the row renders plain.
 - **The render's cost is bounded** (R3): the per-script gate (5s) is not the
   render's budget. One render spends at most an aggregate ceiling (10s) across
   the fan-out; rows whose turn comes after it render plain. Within a render,

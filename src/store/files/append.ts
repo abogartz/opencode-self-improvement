@@ -42,7 +42,7 @@ export interface AppendMemoryInput {
    */
   original?: string;
   /**
-   * Premise certificate reference (verified tier, issue #681): a path relative
+   * Premise certificate reference (verified tier): a path relative
    * to the memory root naming a script the render path runs at render time.
    * Validated at this choke point — store-relative, confined to the root, an
    * existing regular file; junk drops the field, never the row. Render-time
@@ -96,7 +96,7 @@ export class UnresolvedWriterError extends Error {
   }
 }
 
-// Write-time validation for the certificate reference (issue #681). TOTAL on
+// Write-time validation for the certificate reference. TOTAL on
 // purpose, like the conflict fields and keywords: a junk or smuggled value
 // drops the field, never the row — the prose still deserved storage, it just
 // cannot be code-checked. This is hygiene, not a vouch: the store is editable
@@ -177,8 +177,8 @@ export async function appendMemory(
     );
   }
   const content = redactSecrets(input.content);
-  // The certificate reference passes the same choke-point gate as every field
-  // (issue #681): every producer — capture, gate, viewer, a future bulk path —
+  // The certificate reference passes the same choke-point gate as every field:
+  // every producer — capture, gate, viewer, a future bulk path —
   // gets the same validation, so none can inherit an unvalidated field.
   const verify = normalizeVerify(input.verify);
   // Repo stamp at the single write choke point: gated writes plus viewer edits

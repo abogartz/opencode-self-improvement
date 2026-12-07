@@ -524,3 +524,25 @@ describe("kill semantics (R8)", () => {
     expect(Date.now() - t0).toBeLessThan(7000);
   });
 });
+
+describe("backgrounded children (file-backed stdio)", () => {
+  test("a certificate that backgrounds a stdio-holding process returns at its exit and keeps the vouch", () => {
+    // The claim this closes was measured false on the pipe shape: a
+    // synchronous spawn waits for stdio close, so the backgrounded sleeper
+    // held the render for the full gate (5004-5006ms, at the 5s gate and
+    // under a 20s budget alike) and the correctly-exited certificate lost
+    // its vouch. File-backed stdio: the render waits for the direct child's
+    // exit only. Mutation: restore pipe stdio and this pin fails on the
+    // elapsed bound and the vouch.
+    writeCert("bg.sh", "echo premise holds\nsleep 6 & exit 0");
+    const t0 = Date.now();
+    const v = runCertificate("bg.sh", repo);
+    const elapsed = Date.now() - t0;
+    expect(elapsed).toBeLessThan(2000);
+    expect(v).toEqual({ stale: false, output: "premise holds" });
+    // The vouch end to end: the rendered row carries the certificate tag.
+    const m = row({ verify: "bg.sh" });
+    const rendered = certificatesFor([m], repo);
+    expect(rendered.get(m)?.tags).toContain(CODE_CHECKED_TAG);
+  });
+});

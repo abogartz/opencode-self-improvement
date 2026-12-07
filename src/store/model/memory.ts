@@ -123,7 +123,7 @@ export interface Memory {
   klass?: "spec" | "behavior";
   // Verified-memory surface: a row may carry a premise certificate — a path
   // relative to the memory root that injection runs at render time under a
-  // cost gate. The writer (issue #681): capture's numeric-agrees path
+  // cost gate. The writer: capture's numeric-agrees path
   // materialises an engine-owned check script under the store root
   // (capture/checked.ts), and appendMemory validates the reference at the
   // single write choke point — store-relative, confined to the root, an

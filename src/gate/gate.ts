@@ -59,7 +59,7 @@ export interface WriteCandidate {
   ref?: string;
   claim?: string;
   klass?: "spec" | "behavior";
-  // Premise certificate reference (verified tier, issue #681): store-relative
+  // Premise certificate reference (verified tier): store-relative
   // path, valid only through the write choke point's confinement+existence
   // check. The capture producer sets it on numeric-agrees rows; model-facing
   // tools never carry it — a model must not be able to point a row at a

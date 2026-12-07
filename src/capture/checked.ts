@@ -130,8 +130,8 @@ function shQuote(s: string): string {
 
 /**
  * Materialise the engine-owned premise certificate for a claim the capture
- * check already resolved against the tree (catalog: numeric-claim, issue
- * #681). The script re-derives the check at render time: the declaration site
+ * check already resolved against the tree (catalog: numeric-claim). The
+ * script re-derives the check at render time: the declaration site
  * must still carry the same literal. Engine-owned content throughout — the
  * model never authors the script; REF, the literal and the file are
  * tree-observed facts, and the row stores only the store-relative reference.

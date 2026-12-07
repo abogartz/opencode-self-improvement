@@ -17,12 +17,12 @@
 //      (O_NOFOLLOW) and executes a frozen copy, so a store writer racing the
 //      check cannot substitute the file the certificate runs.
 //
-// The writer (issue #681) validates references at the single write choke
-// point (store/files/append.ts): store-relative, confined, an existing
-// regular file. That validation is hygiene, not a vouch — the store is
-// editable out-of-band, so the render-time confinement below stays the
-// enforcement point.
-import { execFileSync } from "node:child_process";
+// The writer validates references at the single write choke point
+// (store/files/append.ts): store-relative, confined, an existing regular
+// file. That validation is hygiene, not a vouch — the store is editable
+// out-of-band, so the render-time confinement below stays the enforcement
+// point.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -70,6 +70,13 @@ const RENDER_BUDGET_MS = 2 * COST_GATE_MS;
 const MAX_CERT_BYTES = 1024 * 1024;
 
 /**
+ * Cap on certificate output. The redirect file is read to at most this
+ * size; output past it fails open (a null verdict) rather than quoting an
+ * unbounded string into the model-facing STALE line.
+ */
+const MAX_OUTPUT_BYTES = 1024 * 1024;
+
+/**
  * Confine a certificate reference to the memory root, or null. `verify` is
  * store data — a day-file field, reachable by anyone who can edit or copy the
  * store — so it is untrusted input: an absolute value or a `..` segment must
@@ -103,12 +110,9 @@ export function confineCertificate(verify: string): string | null {
  * Read the certificate's bytes through a pinned file descriptor. O_NOFOLLOW
  * refuses a symlink AT OPEN: the confinement check above resolved the path a
  * moment ago, and a swap between check and open is exactly the race this
- * closes (issue #681 R7 — reproduced: a concurrent swapper escaped on the
- * third call when the check resolved a regular inside file and the open
- * consumed an outside symlink). The fd is pinned to the inode that was
- * checked, so even a swap after the open cannot change the bytes read. fstat
- * requires a regular file (not a directory, fifo or device), and the read is
- * bounded.
+ * closes — the fd is pinned to the inode that was checked, so neither a swap
+ * before the open nor one after it can change the bytes read. fstat requires
+ * a regular file (not a directory, fifo or device), and the read is bounded.
  */
 function readCertificateContent(certPath: string): Buffer | null {
   let fd: number;
@@ -134,14 +138,57 @@ function readCertificateContent(certPath: string): Buffer | null {
 }
 
 /**
+ * Read a certificate's redirected output after the child is gone. Bounded
+ * like the certificate read itself: a non-regular file or output past
+ * MAX_OUTPUT_BYTES fails open (null), never quotes an unbounded string. A
+ * backgrounded grandchild may still hold the file open; the read takes what
+ * is there, up to the cap.
+ */
+function readOutputFile(path: string): Buffer | null {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_OUTPUT_BYTES) return null;
+    const bytes = Buffer.alloc(stat.size);
+    let length = 0;
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, length);
+      if (!count) break;
+      length += count;
+    }
+    return bytes.subarray(0, length);
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
  * Run the certificate's bytes in a frozen temp copy. The copy gives the
  * executed file a life of its own: check-time and open-time see the same
  * bytes, and nothing can swap the file under a running certificate. The kill
  * is SIGKILL — the ceiling may not assume the child's cooperation: a
- * certificate trapping SIGTERM survived the old default and blocked the
- * synchronous render for its full duration (issue #681 R8 — measured 8018ms
- * against the 5000ms gate). Orphaned grandchildren of a killed script may
- * outlive the kill; the render never waits for them.
+ * certificate trapping SIGTERM blocked the synchronous render for its full
+ * duration until the gate stopped assuming death by SIGTERM.
+ *
+ * The child's stdout is redirected to a file, not a pipe, and that shape is
+ * measured, not assumed. A synchronous spawn with pipe stdio returns when
+ * every pipe writer has closed, so a certificate that backgrounds any
+ * process holding stdout blocks the render for the full gate and loses its
+ * vouch — measured on the pipe shape: a `sleep 6 & exit 0` certificate,
+ * direct child gone at 0ms, cost the render 5004-5006ms and a null verdict,
+ * at the 5s gate and under a 20s budget alike (the per-script timeout is
+ * min(gate, remaining)). With a file there is nothing to drain: the spawn
+ * returns when the direct child exits, so a backgrounded process — one that
+ * outlives the exit or the kill — cannot hold the render. What the gate
+ * still prices: a direct child that overruns costs the full gate and the
+ * row renders plain.
  */
 function executeCertificateContent(
   content: Buffer,
@@ -152,10 +199,17 @@ function executeCertificateContent(
   try {
     const tmp = join(dir, "cert.sh");
     writeFileSync(tmp, content, { mode: 0o700 });
+    const outPath = join(dir, "out.log");
+    let outFd: number;
+    try {
+      outFd = openSync(outPath, "w");
+    } catch {
+      // Unwritable temp dir: an infrastructure failure, fail open.
+      return { verdict: null, spentMs: 0 };
+    }
     const t0 = Date.now();
     try {
-      const out = execFileSync("sh", [tmp], {
-        encoding: "utf-8",
+      const r = spawnSync("sh", [tmp], {
         timeout: timeoutMs,
         killSignal: "SIGKILL",
         // Minimal environment: the certificate gets the repo it checks and the
@@ -164,28 +218,45 @@ function executeCertificateContent(
         // script is store data, and store data does not get the process's
         // credentials by default.
         env: { PATH: process.env.PATH ?? "", REPO_DIR: repoDir },
-        stdio: ["ignore", "pipe", "pipe"],
+        // stdout to a file, stderr ignored: nothing has ever quoted stderr
+        // (the STALE line quotes stdout), and a pipe here is what let a
+        // backgrounded process hold the render.
+        stdio: ["ignore", outFd, "ignore"],
       });
-      return {
-        verdict: { stale: false, output: String(out).trim() },
-        spentMs: Date.now() - t0,
-      };
-    } catch (e) {
       const spentMs = Date.now() - t0;
-      const err = e as { status?: number; stdout?: unknown; stderr?: unknown };
+      const out = readOutputFile(outPath);
       // A non-zero exit is the certificate answering: it ran, it disagreed.
-      if (typeof err.status === "number" && err.status !== 0) {
-        const out = err.stdout ?? err.stderr ?? "";
+      if (typeof r.status === "number" && r.status !== 0) {
+        if (out === null) return { verdict: null, spentMs };
         return {
-          verdict: { stale: true, output: String(out).trim() },
+          verdict: { stale: true, output: out.toString("utf-8").trim() },
+          spentMs,
+        };
+      }
+      if (r.status === 0) {
+        // A clean exit: the certificate's own stdout, capped. Output past
+        // the cap fails open, as the pipe shape's maxBuffer overflow did.
+        if (out === null) return { verdict: null, spentMs };
+        return {
+          verdict: { stale: false, output: out.toString("utf-8").trim() },
           spentMs,
         };
       }
       // Timeout, ENOENT, or any spawn failure: fail open, render the row plain.
       return { verdict: null, spentMs };
+    } finally {
+      closeSync(outFd);
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // Best-effort cleanup: a backgrounded process may still hold the output
+    // file (Windows refuses to unlink an open file), and a failed unlink
+    // must not turn a finished certificate into a render failure. A leaked
+    // temp dir is harmless.
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignored
+    }
   }
 }
 
@@ -246,7 +317,7 @@ export function isVerifiedRender(
  * delivery). `baseOf` supplies the row to upgrade when an earlier surface (the
  * contradiction check) already rewrote it; it defaults to the row itself.
  *
- * Cost shape (issue #681): the per-script gate is not the render's budget —
+ * Cost shape: the per-script gate is not the render's budget —
  * `budgetMs` bounds the fan-out's aggregate (default RENDER_BUDGET_MS), and a
  * per-render memo runs each distinct certificate CONTENT once per render,
  * however many rows name it. Verdicts are re-derived on every render: a
