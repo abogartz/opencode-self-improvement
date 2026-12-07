@@ -18,13 +18,16 @@ never read is reported as unmeasured — listed in the report and counted in
 
 ## Why not write time
 
-The triage is measured, not argued. The live store's duplicate pairs sit at
-Jaccard 0.227-0.846 depending on the metric: the recipe triple (three
-restatements of one DecimalField fix) at 0.687/0.619/0.761, the 17:23/17:43
-taxonomy pair at 0.826, the 17:34/17:40 restatements at 0.227-0.255 against
-everything else, and the two BabylonDocs build commands — two different
-commands, not duplicates — at 0.846 on the consolidate tokenizer and 0.8235
-on the read tokenizer.
+The triage is measured, not argued. Over every duplicate-family pair the
+live store sits at Jaccard 0.092-0.846 depending on the metric and which
+rows are compared: the recipe triple (three restatements of one DecimalField
+fix) at 0.687/0.619/0.761, the 17:23/17:43 taxonomy pair at 0.826, the
+17:34/17:40 restatements at 0.227-0.255 against the rest of the taxonomy
+series — five taxonomy-internal pairs, 0.2273, 0.2292, 0.2340, 0.2476 and
+0.2547, the band maximum on 17:34-17:43 — and at 0.0917-0.1553 against the
+recipe rows, and the two BabylonDocs build commands — two different commands,
+not duplicates — at 0.846 on the consolidate tokenizer and 0.8235 on the
+read tokenizer.
 
 A write-time floor that catches the target shape (0.6 or lower) starts
 eating topically related coexisting rows, the exact class the write gate
