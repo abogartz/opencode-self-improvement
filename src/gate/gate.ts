@@ -365,10 +365,12 @@ export function orderRuleEnabled(
 // verdicts outside the patterns still store; the append-only case bank
 // (test/gate/gate-order.test.ts) is the ratchet.
 const ORDER_PATTERNS: ReadonlyArray<[string, RegExp]> = [
-  // A verdict about the work: a work word sharing a sentence with a modal.
+  // A verdict about the work: a work word and a modal in the same clause —
+  // a comma closes the clause, so an observation carrying a work word in
+  // one clause and a modal in another is not a verdict.
   [
     "verdict",
-    /\b(?:fix|solution|patch|change)\b[^.!?;\n]*\b(?:must|should)\b/i,
+    /\b(?:fix|solution|patch|change)\b[^.!?;,\n]*\b(?:must|should)\b/i,
   ],
   // A sentence-head imperative: do not / never / always.
   ["imperative", /(?:^\s*|[\n.!?;]\s*)(?:do not|never|always)\b/i],

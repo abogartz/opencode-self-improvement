@@ -228,6 +228,24 @@ const BANK: BankRow[] = [
       "When rebuilding the store after a crash: run bun test to confirm the rebuilt index passes the suite.",
     expect: "promoted",
   },
+  {
+    id: "probe-l7",
+    note: "observation whose work word sits in one clause and the modal in another — the verdict pattern must not span the clause break",
+    type: "learning",
+    tags: AUTO,
+    content:
+      "The worker logs a state change when the queue is drained, and the cursor must be present to resume.",
+    expect: "promoted",
+  },
+  {
+    id: "probe-l8",
+    note: "observation carrying a work word and a modal requirement in independent clauses",
+    type: "context",
+    tags: AUTO,
+    content:
+      "The patch applies cleanly, but the request must provide a nonce to pass validation.",
+    expect: "promoted",
+  },
   // --- provenance scoping ---
   {
     id: "manual-unenforced",
