@@ -17,6 +17,19 @@ Ask the agent to use `memory_remember` for an explicit save. Writes still pass t
 shared write gates; facts about project behavior may require reading the relevant
 code first.
 
+## Install from the registry
+
+With oh-my-pi installed:
+
+```sh
+omp plugin install opencode-self-improvement
+```
+
+This command was run for real on oh-my-pi 19.2.1: it installed the published
+package (0.42.8) and `omp plugin list` shows the registration. Restart
+oh-my-pi after installing or updating. The sections below cover working on the
+plugin from a checkout or a packed copy.
+
 ## Install from this checkout
 
 With Bun and oh-my-pi installed, run these commands from the checkout:
