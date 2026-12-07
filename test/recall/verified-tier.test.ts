@@ -15,6 +15,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -121,7 +122,11 @@ describe("runCertificate — outcomes", () => {
   test("a clean exit is VERIFIED with the script's own output", () => {
     seedCerts();
     const v = runCertificate(PASS, repo);
-    expect(v).toEqual({ stale: false, output: "premise holds" });
+    expect(v).toEqual({
+      stale: false,
+      output: "premise holds",
+      path: realpathSync(join(memoryRoot(), PASS)),
+    });
   });
 
   test("a non-zero exit is STALE, quoting what the script said", () => {
@@ -226,6 +231,18 @@ describe("injection channel (selectRelevant)", () => {
     expect(block).not.toContain("STALE");
     expect(block).not.toContain("premise certificate:");
     expect(block).not.toContain(VOUCH);
+  });
+
+  test("the verified suffix points at the certificate's absolute on-disk path", async () => {
+    seedCerts();
+    const block = await inject(row({ verify: PASS, tags: [AUTO_CAPTURE_TAG] }));
+    expect(block).toContain(join(realpathSync(memoryRoot()), PASS));
+  });
+
+  test("the STALE line quotes the certificate's absolute on-disk path", async () => {
+    seedCerts();
+    const block = await inject(row({ verify: FAIL, tags: [AUTO_CAPTURE_TAG] }));
+    expect(block).toContain(join(realpathSync(memoryRoot()), FAIL));
   });
 });
 

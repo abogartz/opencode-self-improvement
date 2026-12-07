@@ -22,6 +22,14 @@ export interface VerifyVerdict {
   stale: boolean;
   /** The certificate's stdout/stderr, trimmed — what the STALE line quotes. */
   output: string;
+  /**
+   * The certificate's confined absolute on-disk path — the path the engine
+   * actually ran. Rendered references (the verified suffix, the STALE line)
+   * quote this, never the raw store-relative `verify` value: a rendered row
+   * is read from the host project's working directory, where a
+   * store-relative path resolves to nothing.
+   */
+  path: string;
 }
 
 /** Per-script wall-clock ceiling. Overrun => fail open, like the cost gate. */
@@ -78,13 +86,13 @@ export function runCertificate(
       env: { PATH: process.env.PATH ?? "", REPO_DIR: repoDir },
       stdio: ["ignore", "pipe", "pipe"],
     });
-    return { stale: false, output: String(out).trim() };
+    return { stale: false, output: String(out).trim(), path: certPath };
   } catch (e) {
     const err = e as { status?: number; stdout?: unknown; stderr?: unknown };
     // A non-zero exit is the certificate answering: it ran, it disagreed.
     if (typeof err.status === "number" && err.status !== 0) {
       const out = err.stdout ?? err.stderr ?? "";
-      return { stale: true, output: String(out).trim() };
+      return { stale: true, output: String(out).trim(), path: certPath };
     }
     // Timeout, ENOENT, or any spawn failure: fail open, render the row plain.
     return null;
@@ -95,7 +103,7 @@ export function runCertificate(
 export function staleLine(m: Memory, v: VerifyVerdict): string {
   return (
     `STALE (premise certificate failed). Memory: ${m.content} — ` +
-    `certificate \`${m.verify}\` reports: ${v.output || "(no output)"}. ` +
+    `certificate \`${v.path}\` reports: ${v.output || "(no output)"}. ` +
     `Action: the environment drifted since this was captured; re-verify against the current code before trusting it.`
   );
 }
@@ -171,7 +179,7 @@ export function certificatesFor(
             // #4: surface the certificate's on-disk path so a model that
             // insists on checking runs the (seconds) script instead of
             // re-deriving the fact from scratch.
-            content: `${base.content} [premise certificate: ${m.verify} — if you must re-verify, run this script rather than re-deriving]`,
+            content: `${base.content} [premise certificate: ${v.path} — if you must re-verify, run this script rather than re-deriving]`,
           },
     );
   }
