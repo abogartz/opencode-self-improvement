@@ -84,6 +84,7 @@ getting to buy reach it could have had for free.
 | --- | --- |
 | `OPENCODE_MEMORY_DIR` | Store location (default `~/.config/opencode/memory`). |
 | `OPENCODE_MEMORY_ALLOW_OUTSIDE_PATHS` | Operator-only. When truthy, `memory_export`/`memory_import` accept paths anywhere on disk instead of confining themselves to the store. Off by default. It is read from the plugin process's own environment, so a model cannot grant it to itself through a tool argument. See [docs/internals/import-quarantine.md](../internals/import-quarantine.md). |
+| `OPENCODE_MEMORY_ALLOW_CERT_EXEC` | Operator-only. When truthy, a memory row's `verify` field runs its premise-certificate script at render time (recall, injection, contextual pull). Off by default: rows carrying a certificate render plain and no store script executes. It is read from the plugin process's own environment, so a model cannot grant it to itself, and re-read on every call, so a flip takes effect immediately. See [Security](../../SECURITY.md). |
 | `OPENCODE_MEMORY_INJECT_BUDGET` | Fallback for `injectBudget`. |
 | `OPENCODE_MEMORY_FRONTIER_BUDGET` | Fallback for `frontierBudget`. |
 | `OPENCODE_MEMORY_AMBIGUOUS` | Companion to `OPENCODE_MEMORY_DEDUP`: when a near-duplicate pair turns out to name two different things that both hold, keep both rows instead of collapsing them to the newest. On by default; `0`, `off` or `false` restores the collapse. Applies only while the dedup pass is on. The pass itself is in [Research flags](flags.md); the measurement behind it is [ADR 0002](../adr/0002-window-dedup.md). |
