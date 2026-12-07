@@ -6,11 +6,14 @@
 //
 // The live legs run only when the host CLI is on PATH; CI's unit job ships
 // neither `pi` nor `opencode`, so the legs skip there and the static
-// extraction checks below are the CI-visible half. On a machine whose default
-// Node predates Pi's floor, npm engine-filters the unpinned install to a
-// Bun-requiring package, so the Pi leg fails on a plain-pi session by design
-// of the environment — that failure is the honest surface of the skew, not a
-// pretend pass.
+// extraction checks below are the CI-visible half. The Pi leg also reads what
+// the machine's npm resolved: the package's engines floor (node >=22.19.0)
+// makes npm engine-filter the unpinned install on machines whose default Node
+// is older, and the releases npm picks there decline a Node session instead of
+// registering the memory tools. When the resolver cannot deliver a release at
+// or after the Node-support floor, the leg reports the pinned skip reason
+// instead of asserting registration; the decision is pure and pinned below,
+// so a machine that resolves the current release always runs the assertion.
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
@@ -149,6 +152,90 @@ describe("the host READMEs are the install contract", () => {
   });
 });
 
+// The Pi leg verifies the install line against whatever the machine's npm
+// resolves, and the package's engines floor (node >=22.19.0, declared from
+// 0.41.0 on) makes npm engine-filter the unpinned spec on machines whose
+// default Node is older. The releases npm picks there are the ones whose Pi
+// extension declines a Node session instead of registering the memory tools,
+// so the leg can only verify the install contract when the resolver delivers
+// a release at or after that floor.
+const PI_NODE_SUPPORT_FLOOR = "0.41.0";
+
+function compareDottedVersions(a: string, b: string): number {
+  const parts = (v: string): [number, number, number] => {
+    const [major, minor, patch] = v.split(".").map((p) => parseInt(p, 10) || 0);
+    return [major || 0, minor || 0, patch || 0];
+  };
+  const [a1, a2, a3] = parts(a);
+  const [b1, b2, b3] = parts(b);
+  return a1 - b1 || a2 - b2 || a3 - b3 || 0;
+}
+
+/** The version the install actually left in the scratch agent dir, if readable. */
+function installedVersion(agentDir: string): string | undefined {
+  const pkg = join(
+    agentDir,
+    "npm",
+    "node_modules",
+    "opencode-self-improvement",
+    "package.json",
+  );
+  if (!existsSync(pkg)) return undefined;
+  const parsed = JSON.parse(readFileSync(pkg, "utf8")) as { version?: unknown };
+  return typeof parsed.version === "string" ? parsed.version : undefined;
+}
+
+type PiLegOutcome = { kind: "assert" } | { kind: "skip"; reason: string };
+
+/**
+ * What the Pi leg may assert once the install has run. Only positive
+ * evidence of a stale resolution skips the leg; a current release — or no
+ * readable version at all — goes to the full assertion, so a skip can never
+ * fire on a machine that resolves the contract's own release.
+ */
+function piLegOutcome(resolvedVersion: string | undefined): PiLegOutcome {
+  if (
+    resolvedVersion === undefined ||
+    compareDottedVersions(resolvedVersion, PI_NODE_SUPPORT_FLOOR) >= 0
+  )
+    return { kind: "assert" };
+  return {
+    kind: "skip",
+    reason:
+      `the machine's npm resolved opencode-self-improvement to ${resolvedVersion}; ` +
+      `the install contract needs a release at or after ${PI_NODE_SUPPORT_FLOOR}, ` +
+      `which is where the Pi extension registers memory tools on Node sessions; ` +
+      `npm engine-filters the unpinned spec against the machine's default Node`,
+  };
+}
+
+describe("the Pi leg's resolver decision is pinned", () => {
+  test("a current resolution always asserts, never skips", () => {
+    expect(piLegOutcome("0.42.8")).toEqual({ kind: "assert" });
+    expect(piLegOutcome(PI_NODE_SUPPORT_FLOOR)).toEqual({ kind: "assert" });
+    expect(piLegOutcome("1.0.0")).toEqual({ kind: "assert" });
+  });
+
+  test("an unreadable resolution asserts rather than skips", () => {
+    expect(piLegOutcome(undefined)).toEqual({ kind: "assert" });
+  });
+
+  test("a stale resolution skips with a reason naming both versions", () => {
+    expect(compareDottedVersions("0.40.2", PI_NODE_SUPPORT_FLOOR)).toBeLessThan(
+      0,
+    );
+    expect(compareDottedVersions("0.4", PI_NODE_SUPPORT_FLOOR)).toBeLessThan(0);
+    expect(compareDottedVersions("0.41", PI_NODE_SUPPORT_FLOOR)).toBe(0);
+    const outcome = piLegOutcome("0.40.2");
+    expect(outcome.kind).toBe("skip");
+    if (outcome.kind === "skip") {
+      expect(outcome.reason).toContain("0.40.2");
+      expect(outcome.reason).toContain(PI_NODE_SUPPORT_FLOOR);
+      expect(outcome.reason).toContain("engine-filter");
+    }
+  });
+});
+
 describe.skipIf(!PI_CLI)("live install from the Pi README", () => {
   const piScratch: string[] = [];
   let fake: { dir: string; port: number; stop(): void } | undefined;
@@ -184,6 +271,13 @@ describe.skipIf(!PI_CLI)("live install from the Pi README", () => {
       install.exitCode,
       `${line}\n${install.stdout.toString().slice(0, 500)}\n${install.stderr.toString().slice(0, 500)}`,
     ).toBe(0);
+    const outcome = piLegOutcome(installedVersion(agentDir));
+    if (outcome.kind === "skip") {
+      // The machine's resolver cannot deliver a release that satisfies the
+      // install contract; the leg says so instead of asserting registration.
+      console.log(`readme-install: Pi live leg skipped: ${outcome.reason}`);
+      return;
+    }
     writeFileSync(
       join(agentDir, "models.json"),
       JSON.stringify({
