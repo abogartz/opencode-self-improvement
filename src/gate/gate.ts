@@ -558,8 +558,9 @@ export async function runWriteGate(
   // observed, not what to do. The measured failure is the whole argument —
   // one order-shaped row was obeyed by thirteen consecutive runs to zero
   // fixes, where observation-shaped rows went 8/10
-  // (docs/what-this-proved.md). The advisory prompt line shapes the
-  // model's output; the gate decides storage. Provenance-scoped on purpose:
+  // (docs/what-this-proved.md). The companion prompt rule is pending on an
+  // unmerged branch; the gate decides storage either way. Provenance-scoped
+  // on purpose:
   // only rows carrying AUTO_CAPTURE_TAG face the predicate — a manual writer
   // stays unenforced unless it claims the tag itself, and a user-guided row
   // is exempt because the user stated the rule, and directives are what

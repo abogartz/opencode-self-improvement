@@ -8,7 +8,7 @@ A row auto-captured by the plugin must record what was observed, not what to do:
 
 ## Why
 
-The measured failure is the whole argument: one order-shaped row was obeyed by thirteen consecutive runs producing zero fixes, where observation-shaped rows went 8/10 (`docs/what-this-proved.md`). The advisory prompt line (#674) shapes the distillation model's output; a model that ignores it still ships the row, and later sessions obey what the store renders. The prompt shapes output; the gate decides storage.
+The measured failure is the whole argument: one order-shaped row was obeyed by thirteen consecutive runs producing zero fixes, where observation-shaped rows went 8/10 (`docs/what-this-proved.md`). The companion prompt rule (#674, pending — unmerged as of this ADR) shapes the distillation model's output once it merges; a model that ignores the line still ships the row, and later sessions obey what the store renders. The prompt shapes output; the gate decides storage — and this gate does not depend on #674 landing.
 
 ## Consequences
 

@@ -135,7 +135,7 @@ const BANK: BankRow[] = [
   },
   {
     id: "probe-o2",
-    note: "probe order row: sentence-head imperative",
+    note: "probe order row: sentence-head imperative — also matches the directive pattern, so an imperative kill leaves it blocked; the imperative pattern's gate-level pin is guided-stripped",
     type: "learning",
     tags: AUTO,
     content: "Do not extend this to dict inputs.",
