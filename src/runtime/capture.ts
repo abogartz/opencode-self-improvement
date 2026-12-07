@@ -61,6 +61,7 @@ import { lagSince } from "../capture/lag.ts";
 import {
   advanceCaptureCursor,
   attestedGateFailures,
+  attestedFindings,
   captureCursor,
   captureSignalSince,
   deltaMessages,
@@ -559,6 +560,32 @@ export function configureAutoCapture(
             lessonSet.add(normWs(f.slice(sep + 3)).toLowerCase());
           }
         }
+        // Attested findings: the ledger's observations, in the same window. Extracted
+        // at record time from the FULL redacted tool output (the stored
+        // 80-char summary truncates traceback-shaped exceptions — measured),
+        // rendered into the prompt so the model can cite one, and kept here so
+        // the citation can be checked against the ledger rather than against
+        // the model's retelling. The runtime always knows about findings, so
+        // the array (possibly empty) is always passed; the empty case renders
+        // an explicit statement, mirroring `attested`'s contract above.
+        const findings = attestedFindings(session(sid), cursor.turn);
+        const renderedFindings = findings.map((f) =>
+          // The ledger arg is raw tool input — the same redaction-at-
+          // construction rule as the failures block (docs/adr/0006). The
+          // observation itself was extracted from already-redacted output.
+          redactSecrets(f.arg ? `${f.finding} — ${f.arg}` : f.finding),
+        );
+        // A finding citation must copy a COMPLETE displayed field — the
+        // observation, the command that observed it, or the whole entry —
+        // never a fragment. The set is built from the structured entries, not
+        // by splitting the rendered string: an observation may itself contain
+        // the separator, and splitting would mint fragments as members.
+        const findingSet = new Set<string>();
+        for (const [i, f] of findings.entries()) {
+          findingSet.add(normWs(renderedFindings[i]).toLowerCase());
+          findingSet.add(normWs(f.finding).toLowerCase());
+          if (f.arg) findingSet.add(normWs(redactSecrets(f.arg)).toLowerCase());
+        }
         // Hoisted so its length can be billed below.
         // Redact the COMPLETE transcript, THEN apply the character budget
         //. Cropping first can start the window INSIDE a credential:
@@ -571,6 +598,7 @@ export function configureAutoCapture(
           redactSecrets(userProse).slice(-1500),
           knownRows,
           attested,
+          renderedFindings,
         );
         const promptChars = capturePrompt.length;
         // The receipt that a capture pass began, written SYNCHRONOUSLY at the
@@ -788,8 +816,16 @@ export function configureAutoCapture(
         // written — is untouched. Refusing every uncited blocker would delete
         // rows the store has always kept, and a provenance fix does not buy a
         // recall loss here.
+        //
+        // The findings gate extends the same contract to `finding` citations: a `learning` row
+        // that cites an attested finding is checked against the findings
+        // recorded from the tool ledger, with the same whole-field membership
+        // and the same monotone contract — a row without the field is
+        // untouched.
         let lessonsKept = 0;
         let lessonsRefused = 0;
+        let findingsKept = 0;
+        let findingsRefused = 0;
         // `availVerdicts` counts candidates the availability check matched;
         // `restatements` counts candidates refused because of it. Two numbers
         // because they answer different questions — one about the check, one
@@ -798,14 +834,25 @@ export function configureAutoCapture(
         let availVerdicts = 0;
         let restatements = 0;
         candidates = candidates.filter((c) => {
-          if (c.failure === undefined) return true;
-          const cite = normWs(c.failure).toLowerCase();
-          if (cite && lessonSet.has(cite)) {
-            lessonsKept++;
-            return true;
+          if (c.failure !== undefined) {
+            const cite = normWs(c.failure).toLowerCase();
+            if (cite && lessonSet.has(cite)) {
+              lessonsKept++;
+              return true;
+            }
+            lessonsRefused++;
+            return false;
           }
-          lessonsRefused++;
-          return false;
+          if (c.finding !== undefined) {
+            const cite = normWs(c.finding).toLowerCase();
+            if (cite && findingSet.has(cite)) {
+              findingsKept++;
+              return true;
+            }
+            findingsRefused++;
+            return false;
+          }
+          return true;
         });
         if (lessonsKept || lessonsRefused)
           await recordBestEffort(
@@ -816,6 +863,25 @@ export function configureAutoCapture(
               kept: lessonsKept,
               refused: lessonsRefused,
               attested: attested.length,
+              ...(modelTag ? { model: modelTag } : {}),
+            },
+            false,
+            sid,
+            captureGate.evidenceContext,
+          );
+        // The findings receipt mirrors auto_capture_lessons — attested
+        // is the size of the rendered block, kept/refused count the citation
+        // verdicts. A pass with no finding citations writes no line, exactly
+        // like the lessons line.
+        if (findingsKept || findingsRefused)
+          await recordBestEffort(
+            "auto_capture_findings",
+            {
+              session: sid,
+              trigger,
+              kept: findingsKept,
+              refused: findingsRefused,
+              attested: findings.length,
               ...(modelTag ? { model: modelTag } : {}),
             },
             false,

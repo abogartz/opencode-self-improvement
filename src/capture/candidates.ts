@@ -158,6 +158,21 @@ export function parseCandidatesDecoded(
                 : undefined;
             })()
           : undefined;
+      // Finding citation (attested findings): shape-checked here,
+      // verified against the findings recorded from the tool ledger by the
+      // runtime. Only a `learning` may carry one — the two gates stay
+      // monotone and independent, and `failure` stays blocker-only. A newline
+      // would break the logfmt row, so flattenMemoryText must be a fixed
+      // point — the same discipline as `failure` above.
+      const finding =
+        type === "learning" && typeof o.finding === "string"
+          ? (() => {
+              const s = o.finding.trim();
+              return s && s.length <= 200 && flattenMemoryText(s) === s
+                ? s
+                : undefined;
+            })()
+          : undefined;
       out.push({
         ...(status
           ? { type, scope, content, status }
@@ -166,6 +181,7 @@ export function parseCandidatesDecoded(
         ...(guided ? { guided: true, ...conflict } : {}),
         ...(original ? { original } : {}),
         ...(failure ? { failure } : {}),
+        ...(finding ? { finding } : {}),
       });
     }
     return { candidates: out, decoded };

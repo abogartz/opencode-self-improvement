@@ -40,6 +40,16 @@ export interface CaptureCandidate {
    * format changes.
    */
   failure?: string;
+  /**
+   * Finding citation (attested findings): the empirical observation
+   * this `learning` row is about. Present only on a learning row, and only
+   * ever copied from the ATTESTED FINDINGS block the prompt was given — the
+   * runtime re-checks it against the findings recorded from the tool ledger
+   * and drops the ROW when it does not appear there. Same monotone contract
+   * as `failure`: a row without the field is untouched. Not stored — it is a
+   * write-time gate, so no row format changes.
+   */
+  finding?: string;
 }
 
 // Keywords are the vocabulary bridge for the strict-paraphrase wall, mined from
@@ -64,6 +74,7 @@ export function buildCapturePrompt(
   userProse = "",
   known = "",
   attested?: string[],
+  findings?: string[],
 ): string {
   const prose = redactSecrets(userProse).trim();
   const knownList = redactSecrets(known).trim();
@@ -136,6 +147,32 @@ export function buildCapturePrompt(
             // occurred", which is a different claim: this session ran no gate at
             // all, or every gate it ran passed.
             "No command failed in this session: emit no `blocker` lesson row.",
+            "",
+          ]
+      : []),
+    // Attested findings. The failures block above is blind to probe
+    // material: a session whose probes all exited 0 attests nothing, and the
+    // facts the probes printed — exception types and messages, extracted at
+    // record time from the FULL tool output — reach the prompt only through
+    // this block. Measured on run29: 32 shell calls, every probe output
+    // absent from every capture prompt.
+    ...(findings
+      ? findings.length
+        ? [
+            "ATTESTED FINDINGS (exception observations extracted from this session's tool output at record time. This is measured from the tool ledger, not your impression — it is the only channel that carries what the tools printed):",
+            ...findings.map((f) => `  - ${f}`),
+            "",
+            '- For each finding above worth keeping, emit one row with type "learning" whose content opens with the observable trigger — the exception the tool printed — then the fact it teaches, as "When <symptom>: <fact>". Name the command that observed it (the text after the em dash on its line), so the rule can be checked against the code later.',
+            "- Code quoted inside tool output (grep/cat of source) is not a finding — it is derivable from the code. Skip it.",
+            '- Every such row MUST carry "finding": the observation, copied ONLY from the list above and EXACTLY as written there (the text before the em dash). A citation taken from anywhere else, or no citation at all, means the row is refused and dropped — never invent a finding, never cite one the tools did not print.',
+            "- Say what the tool printed and what it teaches. Do not state a cause you did not prove, and do not store a fix you did not verify: an unverified fix riding a later session is worse than no memory at all.",
+            "",
+          ]
+        : [
+            // Explicit, because silence here reads as "no empirical material
+            // was observed", which is a different claim: the session ran no
+            // exception-producing tool, or none printed an exception.
+            "No exception observations were recorded from this session's tool output: emit no `learning` row citing a finding.",
             "",
           ]
       : []),
