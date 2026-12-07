@@ -87,9 +87,9 @@ function transcript(...events: string[]): string {
 }
 
 const NARROW_PATCH = [
-  "diff --git a/f.py b/f.py",
-  "--- a/f.py",
-  "+++ b/f.py",
+  "diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py",
+  "--- a/django/db/models/fields/__init__.py",
+  "+++ b/django/db/models/fields/__init__.py",
   "@@ -1,3 +1,3 @@",
   "         try:",
   "             return decimal.Decimal(value)",
@@ -241,6 +241,14 @@ describe("probe-execution scoping", () => {
     );
     expect(detectProbeExecution("grep -n 'except' f.py")).toBe(false);
     expect(detectProbeExecution("sed -n '1,20p' f.py")).toBe(false);
+    expect(detectProbeExecution("rg -n pytest tests/helper.py")).toBe(false);
+    expect(detectProbeExecution("rg -n 'python -c' scripts/")).toBe(false);
+    expect(detectProbeExecution("cd /repo && rg 'x | pytest' tests/")).toBe(
+      false,
+    );
+    expect(
+      detectProbeExecution("cd /repo && ./venv/bin/pytest -x tests/"),
+    ).toBe(true);
   });
 
   test("traceback output contributes no findings", () => {
@@ -349,24 +357,46 @@ describe("probe predictions", () => {
 });
 
 describe("clause extraction", () => {
-  test("only + lines ship a clause; - lines and context do not", () => {
-    const patch = [
-      "--- a/f.py",
-      "+++ b/f.py",
-      "-        except decimal.InvalidOperation:",
-      "         except ValueError:",
-      "+        except (decimal.InvalidOperation, TypeError):",
+  test("coverage comes from the target handler in the postimage", () => {
+    const unrelated = [
+      "diff --git a/tests/other.py b/tests/other.py",
+      "--- a/tests/other.py",
+      "+++ b/tests/other.py",
+      "@@ -1 +1 @@",
+      "-    except TypeError:",
+      "+    except ValueError:",
     ].join("\n");
-    expect(clauseFromPatch(patch)).toEqual(["InvalidOperation", "TypeError"]);
+    const sameFileHunk = [
+      "@@ -20 +20 @@",
+      "-    except TypeError:",
+      "+    except Exception:",
+    ].join("\n");
+    expect(
+      clauseFromPatch(NARROW_PATCH + "\n" + sameFileHunk + "\n" + unrelated),
+    ).toEqual(["InvalidOperation", "TypeError"]);
   });
 
-  test("a single-class clause and a catch-all clause both read", () => {
-    expect(clauseFromPatch("+        except ValueError:")).toEqual([
-      "ValueError",
-    ]);
-    expect(clauseFromPatch("+        except Exception:")).toEqual([
-      "Exception",
-    ]);
+  test("a multiline handler with an exception binding covers its classes", () => {
+    const patch = NARROW_PATCH.replace(
+      "+        except (decimal.InvalidOperation, TypeError):",
+      "+        except (\n+            TypeError,\n+            ValueError,\n+        ) as err:",
+    );
+    expect(clauseFromPatch(patch)).toEqual(["TypeError", "ValueError"]);
+  });
+
+  test("a source read mentioning pytest leaves the verdict unchanged", () => {
+    const report = reconcile(
+      transcript(
+        shellEvent('python -c "print(1)"', "Observed TypeError"),
+        shellEvent(
+          "rg -n pytest tests/helper.py",
+          "12: with pytest.raises(ValueError):",
+        ),
+      ),
+      NARROW_PATCH,
+    );
+    expect(report.findings).toEqual(["TypeError"]);
+    expect(report.integrated).toBe(true);
   });
 
   test("a catch-all clause covers every finding", () => {
@@ -378,7 +408,10 @@ describe("clause extraction", () => {
         ),
         textEvent("Done."),
       ),
-      "+        except Exception:",
+      NARROW_PATCH.replace(
+        "except (decimal.InvalidOperation, TypeError):",
+        "except Exception:",
+      ),
     );
     expect(report.clause).toEqual(["Exception"]);
     expect(report.findings).toEqual(["ValueError"]);

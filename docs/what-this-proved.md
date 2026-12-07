@@ -71,9 +71,10 @@ Two levers answer that. The write-side one — making findings ledger-backed acr
 so a later run inherits what an earlier run observed — is a separate open ticket. The
 decision-side one is the reconciliation audit (`bench/runners/reconcile-audit.ts`): it
 reads a run's stored transcript and its agent patch, harvests exception classes from the
-outputs of the run's own code-executing probes, and checks them against the except clause
-the patch ships. A class clears only if the clause covers it or the decision excludes it
-with a reason in writing — a mention in prose never clears. The audit never touches the
+outputs of the run's own code-executing probes, and checks them against the handler for
+the Decimal conversion in the patch's resulting code. A class clears if that handler covers it
+or the decision excludes it with a reason in writing — a mention in prose never clears.
+The audit never touches the
 grade: the owner-applied harness wiring writes the verdict into the metrics row as a
 separate `reconciled` field — documented as a diff, not yet applied — so "the fix passed"
 and "the decision reconciled" stay two measurements.

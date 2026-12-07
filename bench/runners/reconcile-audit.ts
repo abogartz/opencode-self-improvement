@@ -7,8 +7,8 @@
 //              commands that execute code (`python -c`, `runtests.py`,
 //              `pytest`). Source reads (grep/sed/cat) name precedent; only
 //              executions produce findings.
-//   clause     the except clause the run's agent.patch ships, read from its
-//              "+" lines. The gold patch is never read.
+//   clause     the DecimalField conversion handler in the agent patch's
+//              postimage. The gold patch is never read.
 //   clears     a finding clears only if the shipped clause covers it, or the
 //              decision excludes it with a reason in writing. A bare prose
 //              mention never clears a finding.
@@ -38,11 +38,12 @@ import { join } from "node:path";
 
 // --- the contract, as constants -------------------------------------------
 
-// Shell commands that execute code. `python3?` covers the bare and versioned
-// interpreters; the runtests shape requires the interpreter prefix so a
-// command that merely mentions runtests.py (ls, head) does not match.
+// Inspect simple command heads. Quoted text and escaped characters are
+// opaque when looking for shell separators.
+const SHELL_SEPARATORS =
+  /'(?:[^']*)'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]|&&|\|\||[;|]/g;
 const PROBE_EXECUTION =
-  /\bpython3?\s+-c\b|\bpython3?\s+(?:\S*\/)?runtests\.py\b|\bpytest\b/;
+  /^(?:[^\s;|]*\/)?(?:timeout[ \t]+\d+(?:\.\d+)?[smhd]?[ \t]+(?:[^\s;|]*\/)?)?(?:python3?[ \t]+(?:-c|-m[ \t]+pytest|(?:[^\s;|]*\/)?runtests\.py)|pytest)(?=\s|$)/;
 
 // Exception class tokens: CamelCase names ending in Error, Exception, or
 // Operation. Bare "Exception" does not match (it needs a prefix), which is
@@ -55,8 +56,11 @@ const EXCEPTION_HEADER = /^\s*[\w.]*(?:Error|Exception|Operation)\s*:/;
 
 // An except clause in probe source: the classes it names are predictions.
 const EXCEPT_CLAUSE = /\bexcept\b\s*\(?\s*([^:)]+?)\s*\)?:/g;
-// The same clause as shipped: one "+" line of the agent patch at a time.
-const PATCH_EXCEPT_LINE = /^\+.*\bexcept\b\s*\(?\s*([^:)]+?)\s*\)?:/;
+// The audit measures the original conversion site for this benchmark.
+const DECIMAL_FIELDS_FILE = "django/db/models/fields/__init__.py";
+const PATCH_HUNK = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@[^\n]*\n/gm;
+const DECIMAL_HANDLER =
+  /^([ \t]*)try:[ \t]*\n\1[ \t]+return[ \t]+decimal\.Decimal\(value\)[ \t]*\n\1except[ \t]+(?:\(([^)]*)\)|([^:\n]+?))[ \t]*(?:as[ \t]+[A-Za-z_]\w*[ \t]*)?:/gm;
 const IDENTIFIER = /^[A-Za-z_]\w*$/;
 
 // A structured reconciliation entry in the decision text: a list line
@@ -165,7 +169,21 @@ export function decisionFromTranscript(events: unknown[]): string {
 // --- the four surfaces ----------------------------------------------------
 
 export function detectProbeExecution(command: string): boolean {
-  return PROBE_EXECUTION.test(command);
+  let start = 0;
+  for (const part of command.matchAll(SHELL_SEPARATORS)) {
+    if (
+      part[0] !== "&&" &&
+      part[0] !== "||" &&
+      part[0] !== "|" &&
+      part[0] !== ";"
+    )
+      continue;
+    if (PROBE_EXECUTION.test(command.slice(start, part.index).trimStart())) {
+      return true;
+    }
+    start = part.index + part[0].length;
+  }
+  return PROBE_EXECUTION.test(command.slice(start).trimStart());
 }
 
 function normalizeClassName(name: string): string {
@@ -229,18 +247,27 @@ export function observationsFromOutput(output: string): OutputObservation[] {
   return observations;
 }
 
-// The shipped clause: every "+" line carrying an except clause in the agent
-// patch, module prefixes stripped. "-" lines and context lines are not
-// shipped code.
+// Read only the handler attached to the benchmark's Decimal conversion.
+// A hunk without that site contributes no coverage.
 export function clauseFromPatch(patch: string): string[] {
-  const classes = new Set<string>();
-  for (const raw of patch.split("\n")) {
-    if (!raw.startsWith("+") || raw.startsWith("+++")) continue;
-    const match = PATCH_EXCEPT_LINE.exec(raw);
-    if (!match) continue;
-    for (const name of classesFromClause(match[1] ?? "")) classes.add(name);
+  let clause: string[] | undefined;
+  for (const file of patch.replace(/\r\n/g, "\n").split(/^diff --git /m)) {
+    const [header, ...hunks] = file.split(PATCH_HUNK);
+    if (!header?.split("\n").includes("+++ b/" + DECIMAL_FIELDS_FILE)) continue;
+    for (const hunk of hunks) {
+      const postimage = hunk
+        .split("\n")
+        .filter((line) => line.startsWith(" ") || line.startsWith("+"))
+        .map((line) => line.slice(1))
+        .join("\n");
+      for (const match of postimage.matchAll(DECIMAL_HANDLER)) {
+        if (clause !== undefined) return [];
+        const types = (match[2] ?? match[3] ?? "").replace(/#[^\n]*/g, "");
+        clause = classesFromClause(types);
+      }
+    }
   }
-  return [...classes].sort();
+  return clause ?? [];
 }
 
 // Structured reconciliation entries in the decision text.
