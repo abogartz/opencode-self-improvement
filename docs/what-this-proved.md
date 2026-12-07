@@ -74,8 +74,9 @@ reads a run's stored transcript and its agent patch, harvests exception classes 
 outputs of the run's own code-executing probes, and checks them against the except clause
 the patch ships. A class clears only if the clause covers it or the decision excludes it
 with a reason in writing — a mention in prose never clears. The audit never touches the
-grade: it writes a separate `reconciled` field, so "the fix passed" and "the decision
-reconciled" stay two measurements.
+grade: the owner-applied harness wiring writes the verdict into the metrics row as a
+separate `reconciled` field — documented as a diff, not yet applied — so "the fix passed"
+and "the decision reconciled" stay two measurements.
 
 Run 29 and run 30 are the contrast. Both probed the same conversions and both read the
 same precedent. Run 30's patch caught `(InvalidOperation, TypeError, ValueError)`; the
@@ -85,8 +86,8 @@ missing and the probe output attached. Across the five stored patched-series run
 audit reproduces the series exactly: run 28 integrated (its shallow failure is the
 grade's business, not the audit's), run 29 unintegrated, runs 30, 32, and 37 integrated.
 The prompt requirement that asks a run to reconcile before finalizing ships as a
-documented wiring diff; running it on a re-run series is an owner step, and until then
-the five verdicts above are the measurement.
+documented wiring diff (both hunks carried as text in PR #698's body); running it on a
+re-run series is an owner step, and until then the five verdicts above are the measurement.
 
 ## What this means for you
 
