@@ -1,4 +1,4 @@
-// The order-shape rule, enforced at the write gate (#679): auto-captured
+// The order-shape rule, enforced at the write gate: auto-captured
 // rows record what was observed, not what to do. The measured failure is
 // the whole argument — one order-shaped row was obeyed by thirteen
 // consecutive runs to zero fixes, where observation-shaped rows went 8/10
@@ -103,7 +103,8 @@ const AUTO = ["auto-capture"];
 const GUIDED = ["auto-capture", "user-guided"];
 
 // Append-only — see the file header. The order and control rows carry the
-// design pass's repro cases and probe controls verbatim.
+// design pass's repro cases and probe controls verbatim; the directive
+// probe pins the third pattern at the gate level.
 const BANK: BankRow[] = [
   // --- order rows: refused at the boundary ---
   {
@@ -154,6 +155,14 @@ const BANK: BankRow[] = [
     type: "learning",
     tags: AUTO,
     content: "When the tuple parses: the fix should not cover dict inputs.",
+    expect: "blocked",
+  },
+  {
+    id: "probe-o5",
+    note: "probe order row: directive verb mid-sentence — pins the directive pattern at the gate level",
+    type: "context",
+    tags: AUTO,
+    content: "The decoder must not apply the cache to the tokenizer.",
     expect: "blocked",
   },
   // --- legitimate controls: must keep passing ---
@@ -304,6 +313,73 @@ describe("write gate with the order rule on", () => {
     expect(nonCaptureTags(["auto-capture", "user-guided"])).toEqual([
       "auto-capture",
     ]);
+  });
+
+  test("a byte-identical repair against a supersedesTs target is NOT blocked", async () => {
+    // The repair carve-out, pinned: a rewrite carrying the supersede
+    // target's content byte-identical is a metadata repair, not a new
+    // order — legacy order-shaped rows stay repairable. The kw edit is
+    // what keeps the write out of the exact-duplicate collapse lane,
+    // mirroring the symptom rule's repair pin.
+    process.env.OPENCODE_MEMORY_ORDER = "off";
+    const legacy = await runWriteGate(
+      {
+        type: "context",
+        scope: "parser",
+        content:
+          "The fix must stay scoped to the values named in the bug report.",
+        tags: AUTO,
+        status: "settled" as const,
+      },
+      gateCtx(),
+    );
+    expect(legacy.action).toBe("promoted");
+    if (legacy.action !== "promoted") return;
+    process.env.OPENCODE_MEMORY_ORDER = "1";
+    const repair = await runWriteGate(
+      {
+        type: "context",
+        scope: "parser",
+        content:
+          "The fix must stay scoped to the values named in the bug report.",
+        kw: ["scoped", "bug-report"],
+        tags: AUTO,
+        status: "settled" as const,
+      },
+      { ...gateCtx(), supersedesTs: legacy.ts },
+    );
+    expect(repair.action).toBe("promoted");
+  });
+
+  test("NEW order-shaped content against a supersedesTs is still blocked", async () => {
+    process.env.OPENCODE_MEMORY_ORDER = "off";
+    const legacy = await runWriteGate(
+      {
+        type: "context",
+        scope: "parser",
+        content:
+          "The fix must stay scoped to the values named in the bug report.",
+        tags: AUTO,
+        status: "settled" as const,
+      },
+      gateCtx(),
+    );
+    expect(legacy.action).toBe("promoted");
+    if (legacy.action !== "promoted") return;
+    process.env.OPENCODE_MEMORY_ORDER = "1";
+    const rewrite = await runWriteGate(
+      {
+        type: "context",
+        scope: "parser",
+        content: "The solution should always cache the parsed result.",
+        tags: AUTO,
+        status: "settled" as const,
+      },
+      { ...gateCtx(), supersedesTs: legacy.ts },
+    );
+    expect(rewrite.action).toBe("blocked");
+    if (rewrite.action === "blocked")
+      expect(rewrite.reason).toBe("auto_capture_order");
   });
 });
 

@@ -27,7 +27,7 @@ import { resetTombstoneCache } from "../src/store/tombstones/tombstone.ts";
 // test/gate/gate-symptom.test.ts sets it explicitly for both states.
 process.env.OPENCODE_MEMORY_SYMPTOM ??= "off";
 
-// The order-shape rule (#679, production default ON) is pinned off for the
+// The order-shape rule (production default ON) is pinned off for the
 // whole run for the same reason: most fixtures are not auto-capture-tagged
 // prose, and capture-path fixtures predate the rule.
 // test/gate/gate-order.test.ts sets both states explicitly.

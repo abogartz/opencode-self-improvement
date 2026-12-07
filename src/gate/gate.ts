@@ -339,7 +339,7 @@ export function symptomRuleEnabled(
 
 /**
  * The order-shape rule (auto-captured rows must record observations, not
- * instructions about what to do, #679) is ON unless OPENCODE_MEMORY_ORDER
+ * instructions about what to do) is ON unless OPENCODE_MEMORY_ORDER
  * is off/0/false. Read per call so tests and automation can flip it
  * without a restart — same shape as symptomRuleEnabled.
  */
@@ -554,17 +554,18 @@ export async function runWriteGate(
     };
   }
 
-  // Order-shape enforcement (#679): auto-captured rows record what was
+  // Order-shape enforcement: auto-captured rows record what was
   // observed, not what to do. The measured failure is the whole argument —
   // one order-shaped row was obeyed by thirteen consecutive runs to zero
   // fixes, where observation-shaped rows went 8/10
   // (docs/what-this-proved.md). The advisory prompt line shapes the
   // model's output; the gate decides storage. Provenance-scoped on purpose:
-  // only rows carrying AUTO_CAPTURE_TAG face the predicate — manual writers
-  // (memory_remember) do not carry it, and a user-guided row is exempt
-  // because the user stated the rule, and directives are what humans write
-  // on purpose. The patterns are narrow subject-keyed shapes, not mood
-  // matching: observations carry modals about the code all the time.
+  // only rows carrying AUTO_CAPTURE_TAG face the predicate — a manual writer
+  // stays unenforced unless it claims the tag itself, and a user-guided row
+  // is exempt because the user stated the rule, and directives are what
+  // humans write on purpose. The patterns are narrow subject-keyed shapes,
+  // not mood matching: observations carry modals about the code all the
+  // time.
   // Rephrased verdicts outside the patterns still store — the append-only
   // bank in test/gate/gate-order.test.ts is the ratchet, grown from real
   // auto_capture_blocked evidence. OPENCODE_MEMORY_ORDER=off is the escape

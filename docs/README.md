@@ -20,7 +20,7 @@ is the map. A new document anywhere under `docs/` must gain a line below —
   supported version floor.
 - [Options and environment variables](reference/options.md) — users: every knob in one
   place, including what an invalid value does.
-- [Research flags](reference/flags.md) — users who want the why: the three flags that
+- [Research flags](reference/flags.md) — users who want the why: the four flags that
   encode a measured finding rather than a preference, and the evidence behind
   each.
 - [Surfaces](reference/surfaces.md) — users: the four ways to see the same data, all
