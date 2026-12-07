@@ -6,6 +6,7 @@ import { readerFromSid, visibleTo } from "../store/model/visibility.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { FRAME, capToBudget } from "./budget.ts";
 import { formatMemory } from "./format.ts";
+import { certificatesFor } from "../recall/verify.ts";
 
 // Memory-aware compaction: a durable-memory block pushed onto the
 // V2 compaction hook's `system` parts, where the summarizer model can see it
@@ -25,9 +26,10 @@ export async function compactionAnchor(
   sid?: string,
 ): Promise<string> {
   // Repo-scoped: model-facing reads see the caller's repo + global rows.
+  const reader = readerFromSid(sid);
   const mems = visibleTo(
     (await loadAll()).filter(isInjectable),
-    readerFromSid(sid),
+    reader,
   );
   if (!mems.length) return "";
   const byNewest = (a: Memory, b: Memory) => cmpTs(b.ts, a.ts);
@@ -41,9 +43,15 @@ export async function compactionAnchor(
     .slice(0, Math.min(ANCHOR_SETTLED_LIMIT, Math.max(0, limit - open.length)));
   const rows = [...open, ...settled];
   if (!rows.length) return "";
+  // The anchor renders rows itself (formatMemory below), so it runs the
+  // verified tier here too: a STALE or verified row must not ride the
+  // compaction summary plain (issue #684). At most `limit` spawns per
+  // compaction — the same cost class injection already pays per prompt.
+  const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
+  const verifyRendered = certificatesFor(rows, repoDir);
   const block =
     `## Durable memory to preserve in this summary${FRAME}\n` +
     "Preserve these facts verbatim (dates, commands, ids) in the compaction summary:\n" +
-    rows.map(formatMemory).join("\n");
+    rows.map((m) => formatMemory(verifyRendered.get(m) ?? m)).join("\n");
   return capToBudget(block, ANCHOR_BUDGET);
 }

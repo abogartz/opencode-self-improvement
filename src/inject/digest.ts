@@ -12,6 +12,7 @@ import { recentConvergenceSummary } from "../capture/triggers.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { cappedFrontier } from "./budget.ts";
+import { certificatesFor } from "../recall/verify.ts";
 import { type TransformOutput } from "./pull.ts";
 
 // Only the newest open threads are surfaced, and each session sees the block
@@ -51,9 +52,10 @@ export async function systemDigest(
   // Repo-scoped: model-facing reads see the CALLER's repo + global rows, via
   // the sid carried on this flow's input — never a global re-read
   // after the loadAll await.
-  const mems = (
-    opts.rows ?? visibleTo(await loadAll(), readerFromSid(sid))
-  ).filter(isInjectable);
+  const reader = readerFromSid(sid);
+  const mems = (opts.rows ?? visibleTo(await loadAll(), reader)).filter(
+    isInjectable,
+  );
   if (!mems.length) return;
   // CACHE-STABLE BY CONSTRUCTION (issue): this line carries no row count
   // and no latest-ts. Both change on every promoted write, and the digest rides
@@ -74,8 +76,14 @@ export async function systemDigest(
     .slice(0, OPEN_THREAD_LIMIT);
   if (!open.length) return;
 
+  // The frontier renders rows itself (inside cappedFrontier), so it runs the
+  // verified tier here too — the same helper injection, the recall tool, the
+  // pull, and the compaction anchor call (issue #684). At most
+  // OPEN_THREAD_LIMIT spawns per session's first frontier prompt.
+  const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
+  const verifyRendered = certificatesFor(open, repoDir);
   const frontier = cappedFrontier(
-    open,
+    open.map((m) => verifyRendered.get(m) ?? m),
     opts.frontierBudget ?? frontierBudget(),
   );
   output.system.push(`\n${frontier.block}`);

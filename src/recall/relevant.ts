@@ -191,13 +191,15 @@ export async function selectRelevant(
   }
   // Verified-memory surface: run each row's certificate at render
   // time under a cost gate (./verify.ts, via certificatesFor — the same helper
-  // the recall tool and the contextual pull call, so a verified row is vouched
-  // for on every channel). Passing tags the row code-checked so the
-  // [code-checked] marker + VERIFIED_CAVEAT vouch for it; failure swaps in a
-  // flagged STALE line. Missing script or overrun fails open — the row renders
-  // plain, never fail-shut on injection. `baseOf` composes with the contradiction
-  // surface above, so a row that is both conflict-rendered and verified upgrades
-  // the conflict copy rather than the stored original.
+  // the recall tool, the contextual pull, the compaction anchor, and the
+  // frontier call, so a verified row is vouched for on every channel). Passing
+  // tags the row code-checked so the [code-checked] marker + VERIFIED_CAVEAT
+  // vouch for it; failure swaps in a flagged STALE line. A missing script, a
+  // refusal, an overrun, or a non-file certificate fails open — the row renders
+  // plain (an inherited code-checked tag stripped), never fail-shut on
+  // injection. `baseOf` composes with the contradiction surface above, so a row
+  // that is both conflict-rendered and verified upgrades the conflict copy
+  // rather than the stored original.
   const verifyRendered = certificatesFor(
     mems,
     opts?.repoDir,
