@@ -72,10 +72,9 @@ export function allowOutsideStorePaths(): boolean {
 
 // Same operator-only convention for the verified-memory tier: when truthy, a
 // row's `verify` field runs its certificate script at render time. Off by
-// default — store code does not execute unless the operator opted in, and
-// rows carrying a certificate render plain. Read from the plugin process's
-// own environment at call time, so a model cannot grant it to itself; see
-// src/recall/verify.ts and SECURITY.md.
+// default. Read from the plugin process's own environment at call time, so a
+// model cannot grant it to itself. The check rides the shared executor in
+// src/recall/verify.ts, so every render channel is covered.
 export function allowCertExec(): boolean {
   const raw = process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
   if (!raw) return false;

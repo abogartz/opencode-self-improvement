@@ -15,7 +15,12 @@
 // labelled `[unverified]` (see store/model/provenance.ts), which is the part of
 // the evidence actually supports.
 
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { memoryRoot } from "../core/config/paths.ts";
 import { findConstant, valuesAgree } from "../recall/conflicts.ts";
+import { flattenMemoryText } from "../store/sanitize.ts";
 
 export type ClaimVerdict = "agrees" | "contradicts" | "undecidable";
 
@@ -107,6 +112,79 @@ export function claimVerdictFromContent(
   }
   void sawResolvable;
   return { verdict: "undecidable" };
+}
+
+/** Cap on the declaration literal a certificate may pin. Longer literals are
+ * the catalog's edge: the row keeps the plain caveat instead. */
+const MAX_CERT_LITERAL_CHARS = 128;
+
+/** Escape a string for use inside an extended-regex pattern. */
+function ereEscape(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Escape for embedding inside single quotes in a generated sh script. */
+function shQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Materialise the engine-owned premise certificate for a claim the capture
+ * check already resolved against the tree (catalog: numeric-claim). The
+ * script re-derives the check at render time: the declaration site
+ * must still carry the same literal. Engine-owned content throughout — the
+ * model never authors the script; REF, the literal and the file are
+ * tree-observed facts, and the row stores only the store-relative reference.
+ * Coverage stops at the catalog's edge: a claim outside it keeps the row
+ * plain.
+ *
+ * Returns the certificate reference, or undefined when the claim cannot be
+ * pinned (no resolvable declaration, an unpinnable literal, an unwritable
+ * store) — the row stays plain either way; a certificate is a vouch, never a
+ * precondition for storing.
+ */
+export function materializePremiseCertificate(
+  repoDir: string | undefined,
+  hit: ClaimHit,
+): string | undefined {
+  if (!repoDir || hit.verdict !== "agrees" || !hit.ref) return undefined;
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(hit.ref)) return undefined;
+  const fact = findConstant(repoDir, hit.ref);
+  if (!fact) return undefined;
+  const literal = fact.value.trim();
+  if (
+    !literal ||
+    literal.length > MAX_CERT_LITERAL_CHARS ||
+    flattenMemoryText(literal) !== literal ||
+    flattenMemoryText(fact.file) !== fact.file
+  )
+    return undefined;
+  const name = `certs/numeric-${createHash("sha256")
+    .update(`${hit.ref}\n${fact.file}\n${literal}`)
+    .digest("hex")
+    .slice(0, 16)}.sh`;
+  const pattern =
+    `(^|[^A-Za-z0-9_])${hit.ref}[[:space:]]*[:=][[:space:]]*` +
+    `${ereEscape(literal)}([^0-9A-Za-z_.]|$)`;
+  const file = shQuote(fact.file);
+  const script = `#!/bin/sh
+# Engine-generated premise certificate (catalog: numeric-claim, issue #681).
+# Captured premise: ${hit.ref} = ${literal}, declared in ${fact.file}.
+# Re-derived at render time: the declaration site must still carry the same
+# literal. Value, literal-form, or site drift fails the certificate and the
+# row renders STALE — the pre-tier behaviour — instead of vouching a premise
+# the tree no longer carries.
+f=${file}
+[ -f "$REPO_DIR/$f" ] || { echo ${shQuote(`declaration site gone: ${fact.file}`)}; exit 1; }
+grep -qE ${shQuote(pattern)} "$REPO_DIR/$f" || { echo ${shQuote(`${hit.ref} = ${literal} no longer declared in ${fact.file}`)}; exit 1; }
+`;
+  try {
+    mkdirSync(join(memoryRoot(), "certs"), { recursive: true });
+    writeFileSync(join(memoryRoot(), name), script, { mode: 0o600 });
+  } catch {
+    return undefined;
+  }
+  return name;
 }
 
 /**

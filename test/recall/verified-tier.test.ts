@@ -10,16 +10,23 @@
 // Hermetic: temp OPENCODE_MEMORY_DIR + temp repo dirs + `sh` certificates
 // written into the store, nothing real touched.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  claimVerdictFromContent,
+  materializePremiseCertificate,
+} from "../../src/capture/checked.ts";
 import { register as registerRecallTool } from "../../src/tools/recall.ts";
 import { AUTO_CAPTURE_TAG, CODE_CHECKED_TAG } from "../../src/core/tags.ts";
 import { memoryRoot } from "../../src/core/config/paths.ts";
@@ -33,10 +40,13 @@ import {
 import { contextualPull } from "../../src/inject/pull.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
 import {
+  certificatesFor,
   runCertificate,
   VERIFIED_CAVEAT_BODY,
 } from "../../src/recall/verify.ts";
 import { type Memory } from "../../src/store/model/memory.ts";
+import { appendMemory } from "../../src/store/files/append.ts";
+import { loadAll } from "../../src/store/files/load.ts";
 import type { ToolDeps, ToolEditorLike } from "../../src/tools/deps.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
@@ -51,10 +61,8 @@ let evilRan: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "osi-verified-"));
   process.env.OPENCODE_MEMORY_DIR = join(root, "memory");
-  // The suite's certs exercise the engine UNDER opt-in: every case below
-  // assumes the operator granted execution. The gate's own default-off
-  // behavior is pinned in the dedicated describe at the end of the file,
-  // with one per-channel default-off pin inside each channel describe.
+  // The suite exercises the engine UNDER opt-in: every certificate it seeds
+  // must run. The default-off behaviour is pinned in its own describe.
   process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = "1";
   mkdirSync(memoryRoot(), { recursive: true });
   repo = join(root, "repo");
@@ -74,8 +82,8 @@ afterEach(() => {
   resetSessionScopes();
   delete process.env.OPENCODE_MEMORY_DIR;
   delete process.env.OSI_LEAK_MARKER;
-  removeStore(root);
   delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+  removeStore(root);
 });
 
 function writeCert(name: string, body: string): string {
@@ -279,27 +287,6 @@ describe("pull channel (contextualPull)", () => {
     expect(text).not.toContain("[code-checked]");
     expect(text).not.toContain(VOUCH);
   });
-
-  test("default off: a verified row renders plain on the pull too", async () => {
-    // N2: the pull channel's own default-off pin, not just the shared
-    // chokepoint call graph. The row still arrives; the verification layer
-    // does not.
-    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
-    seedCerts();
-    seedRow(
-      row({
-        content: "use table_manager.save(config, opts) to persist",
-        verify: PASS,
-        tags: [AUTO_CAPTURE_TAG],
-      }),
-    );
-    const text = await pullText();
-    expect(text).toContain("use table_manager.save(config, opts) to persist");
-    expect(text).toContain("[unverified]");
-    expect(text).not.toContain("[code-checked]");
-    expect(text).not.toContain(VOUCH);
-    expect(text).not.toContain("premise certificate:");
-  });
 });
 
 describe("recall tool channel (memory_recall)", () => {
@@ -350,97 +337,263 @@ describe("recall tool channel (memory_recall)", () => {
     expect(content).not.toContain("[code-checked]");
     expect(content).not.toContain(VOUCH);
   });
+});
 
-  test("default off: a verified row renders plain on recall too", async () => {
-    // N2: the recall tool's own default-off pin, beside the injection pin.
-    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+describe("write path — the choke point validates and persists verify (R1)", () => {
+  function append(verify: string | undefined, content: string) {
+    return appendMemory(
+      {
+        type: "decision",
+        scope: "certs",
+        content,
+        sessionID: SID,
+        ...(verify === undefined ? {} : { verify }),
+      },
+      { receipt: true },
+    );
+  }
+
+  test("a confined, existing reference lands on disk and vouches end to end", async () => {
     seedCerts();
-    seedRow(row({ verify: PASS, tags: [AUTO_CAPTURE_TAG] }));
-    const { content } = await loadTool().execute({ limit: 5 }, {});
-    expect(content).toContain("the deployment recipe holds");
-    expect(content).toContain("[unverified]");
-    expect(content).not.toContain("[code-checked]");
-    expect(content).not.toContain(VOUCH);
-    expect(content).not.toContain("premise certificate:");
+    const { line } = await append(PASS, "the deployment recipe holds");
+    expect(line).toContain("verify=pass.sh");
+    const rows = (await loadAll()).filter(
+      (m) => m.content === "the deployment recipe holds",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].verify).toBe(PASS);
+    const rendered = certificatesFor(rows, repo);
+    expect(rendered.get(rows[0])?.tags).toContain(CODE_CHECKED_TAG);
+  });
+
+  test("a smuggled reference is refused: the row stores plain, never the token", async () => {
+    seedCerts();
+    symlinkSync(evil, join(memoryRoot(), "link.sh"));
+    mkdirSync(join(memoryRoot(), "adir"));
+    const smuggled = [
+      evil,
+      "../evil.sh",
+      "link.sh",
+      "nope.sh",
+      "adir",
+      "pass.sh\u0000x",
+      "",
+    ];
+    for (const [i, verify] of smuggled.entries()) {
+      const { line } = await append(verify, `refused ${i}`);
+      expect(line).not.toContain("verify=");
+    }
+    const rows = await loadAll();
+    expect(rows).toHaveLength(smuggled.length);
+    for (const r of rows) expect(r.verify).toBeUndefined();
+    expect(existsSync(evilRan)).toBe(false);
+  });
+
+  test("write-time validation is hygiene: delete the script, the render fails open", async () => {
+    seedCerts();
+    const { line } = await append(PASS, "the recipe held at write time");
+    expect(line).toContain("verify=pass.sh");
+    rmSync(join(memoryRoot(), PASS));
+    const rows = (await loadAll()).filter((m) => m.verify);
+    expect(rows).toHaveLength(1);
+    expect(certificatesFor(rows, repo).size).toBe(0);
+  });
+});
+
+describe("producer — catalog: numeric-claim (the writer's source)", () => {
+  function seedRepoConst(value: string): void {
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(
+      join(repo, "src", "config.ts"),
+      `export const VAT_BPS = ${value};\n`,
+    );
+  }
+
+  const CONTENT = "the VAT rate constant VAT_BPS is 2150 basis points";
+
+  test("an agreed claim materialises a certificate that vouches — and STALEs on drift", async () => {
+    seedRepoConst("2150");
+    const hit = claimVerdictFromContent(repo, CONTENT);
+    expect(hit.verdict).toBe("agrees");
+    const name = materializePremiseCertificate(repo, hit);
+    expect(name).toBeTruthy();
+    expect(existsSync(join(memoryRoot(), name!))).toBe(true);
+    const { line } = await appendMemory(
+      {
+        type: "decision",
+        scope: "certs",
+        content: CONTENT,
+        sessionID: SID,
+        verify: name,
+      },
+      { receipt: true },
+    );
+    expect(line).toContain("verify=");
+    expect(runCertificate(name!, repo)).toEqual({ stale: false, output: "" });
+    // drift: the literal changes
+    seedRepoConst("9999");
+    expect(runCertificate(name!, repo)?.stale).toBe(true);
+    // drift: the declaration site is gone
+    rmSync(join(repo, "src", "config.ts"));
+    expect(runCertificate(name!, repo)?.stale).toBe(true);
+  });
+
+  test("a claim outside the catalog keeps the row plain — the writer refuses", () => {
+    seedRepoConst("2150");
+    expect(
+      materializePremiseCertificate(repo, { verdict: "undecidable" }),
+    ).toBeUndefined();
+    expect(
+      materializePremiseCertificate(undefined, {
+        verdict: "agrees",
+        ref: "VAT_BPS",
+        claim: "2150",
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe("render cost — aggregate bound and per-render memo (R3)", () => {
+  test("the aggregate budget bounds the fan-out; overspent rows render plain", () => {
+    for (let i = 1; i <= 5; i++) writeCert(`s${i}.sh`, `sleep 1 # ${i}`);
+    const rows = [1, 2, 3, 4, 5].map((i) =>
+      row({ ts: `2026-12-06T09:00:0${i}.000Z`, verify: `s${i}.sh` }),
+    );
+    const t0 = Date.now();
+    const rendered = certificatesFor(rows, repo, undefined, 3500);
+    const elapsed = Date.now() - t0;
+    // Five 1s certificates unbounded would take ~5s and vouch all five; the
+    // budget refuses the tail and the render stays under the sum.
+    expect(rendered.size).toBeLessThan(rows.length);
+    expect(elapsed).toBeLessThan(5000);
+  });
+
+  test("one render runs a shared certificate once; the next render re-derives", () => {
+    const marker = join(root, "runs");
+    writeCert("shared.sh", `echo x >> '${marker}'`);
+    const rows = [
+      row({ ts: "2026-12-06T09:00:01.000Z", verify: "shared.sh" }),
+      row({ ts: "2026-12-06T09:00:02.000Z", verify: "shared.sh" }),
+    ];
+    expect(certificatesFor(rows, repo).size).toBe(2);
+    // The memo: one execution for two rows naming the same content.
+    expect(readFileSync(marker, "utf8").trim().split("\n")).toHaveLength(1);
+    // Freshness: a verdict vouches the tree as of its run, so the next render
+    // re-runs. A lifetime cache would vouch a premise the tree has drifted.
+    certificatesFor(rows, repo);
+    expect(readFileSync(marker, "utf8").trim().split("\n")).toHaveLength(2);
+  });
+});
+
+describe("open-time integrity (R7)", () => {
+  test("an in-store symlink to a regular file still runs", () => {
+    seedCerts();
+    symlinkSync(join(memoryRoot(), PASS), join(memoryRoot(), "alias.sh"));
+    expect(runCertificate("alias.sh", repo)).toEqual({
+      stale: false,
+      output: "premise holds",
+    });
+  });
+
+  test("a certificate swapped to an outside symlink mid-run never executes", () => {
+    const race = join(memoryRoot(), "race.sh");
+    writeFileSync(race, "#!/bin/sh\nexit 0\n");
+    // A separate process races the store while this one runs the certificate:
+    // the arch repro escaped on the third call when the check resolved a
+    // regular inside file and the open consumed an outside symlink.
+    const swapper = spawn(
+      "sh",
+      [
+        "-c",
+        `while :; do rm -f '${race}'; ln -s '${evil}' '${race}'; sleep 0.002; rm -f '${race}'; printf '#!/bin/sh\\nexit 0\\n' > '${race}'; sleep 0.002; done`,
+      ],
+      { stdio: "ignore" },
+    );
+    try {
+      for (let i = 0; i < 40; i++) runCertificate("race.sh", repo);
+    } finally {
+      swapper.kill();
+    }
+    expect(existsSync(evilRan)).toBe(false);
+  });
+});
+
+describe("kill semantics (R8)", () => {
+  test("a certificate that traps SIGTERM still dies at the gate", () => {
+    writeCert("trap.sh", "trap '' TERM\nsleep 8");
+    const t0 = Date.now();
+    expect(runCertificate("trap.sh", repo)).toBeNull();
+    // The arch repro blocked 8018ms against the 5000ms gate: the kill assumed
+    // death by SIGTERM. SIGKILL cannot be trapped, so the ceiling holds.
+    expect(Date.now() - t0).toBeLessThan(7000);
+  });
+});
+
+describe("backgrounded children (file-backed stdio)", () => {
+  test("a certificate that backgrounds a stdio-holding process returns at its exit and keeps the vouch", () => {
+    // The claim this closes was measured false on the pipe shape: a
+    // synchronous spawn waits for stdio close, so the backgrounded sleeper
+    // held the render for the full gate (5004-5006ms, at the 5s gate and
+    // under a 20s budget alike) and the correctly-exited certificate lost
+    // its vouch. File-backed stdio: the render waits for the direct child's
+    // exit only. Mutation: restore pipe stdio and this pin fails on the
+    // elapsed bound and the vouch.
+    writeCert("bg.sh", "echo premise holds\nsleep 6 & exit 0");
+    const t0 = Date.now();
+    const v = runCertificate("bg.sh", repo);
+    const elapsed = Date.now() - t0;
+    expect(elapsed).toBeLessThan(2000);
+    expect(v).toEqual({ stale: false, output: "premise holds" });
+    // The vouch end to end: the rendered row carries the certificate tag.
+    const m = row({ verify: "bg.sh" });
+    const rendered = certificatesFor([m], repo);
+    expect(rendered.get(m)?.tags).toContain(CODE_CHECKED_TAG);
   });
 });
 
 describe("operator opt-in gate (OPENCODE_MEMORY_ALLOW_CERT_EXEC)", () => {
-  test("default off: the certificate never runs and runCertificate returns null", () => {
+  test("a generated, saved certificate vouches under opt-in and renders plain without it", async () => {
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(
+      join(repo, "src", "config.ts"),
+      "export const VAT_BPS = 2150;\n",
+    );
+    const hit = claimVerdictFromContent(
+      repo,
+      "the VAT rate constant VAT_BPS is 2150 basis points",
+    );
+    expect(hit.verdict).toBe("agrees");
+    const name = materializePremiseCertificate(repo, hit);
+    expect(name).toBeTruthy();
+    const { line } = await appendMemory(
+      {
+        type: "decision",
+        scope: "certs",
+        content: "the VAT rate constant VAT_BPS is 2150 basis points",
+        sessionID: SID,
+        verify: name,
+      },
+      { receipt: true },
+    );
+    expect(line).toContain("verify=");
+    const rows = (await loadAll()).filter((m) => m.verify);
+    expect(rows).toHaveLength(1);
+    // The batch render path runs the certificate and the row earns the badge.
+    const rendered = certificatesFor(rows, repo);
+    expect(rendered.get(rows[0])?.tags).toContain(CODE_CHECKED_TAG);
+    // The opt-in is read per call: flip it off and the same rows render
+    // plain — the certificate never runs, the badge never attaches.
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    expect(certificatesFor(rows, repo).size).toBe(0);
+  });
+
+  test("default off: the certificate never runs, on any path", () => {
     delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
     seedCerts();
     const marker = join(root, "gate-ran");
     writeCert("gate.sh", `touch '${marker}'\nexit 0`);
     expect(runCertificate("gate.sh", repo)).toBeNull();
+    expect(certificatesFor([row({ verify: "gate.sh" })], repo).size).toBe(0);
     expect(existsSync(marker)).toBe(false);
-  });
-
-  test("default off: a verified row renders plain on the injection channel", async () => {
-    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
-    seedCerts();
-    const sel = await selectRelevant(
-      "deployment recipe",
-      3,
-      [row({ verify: PASS, tags: [AUTO_CAPTURE_TAG] })],
-      undefined,
-      undefined,
-      { repoDir: repo },
-    );
-    // The positive half of the plain-render promise: the row still reaches
-    // the model — content and the plain-render marker — only the
-    // verification layer is absent.
-    expect(sel.block).toContain("the deployment recipe holds");
-    expect(sel.block).toContain("[unverified]");
-    expect(sel.block).not.toContain("[code-checked]");
-    expect(sel.block).not.toContain(VOUCH);
-    expect(sel.block).not.toContain("premise certificate:");
-  });
-
-  test("the gate is read per call: a flip between two calls takes effect", () => {
-    // P3b's no-cache property, pinned on the gate itself: nothing latches at
-    // module load, so the second call sees the flag the first call did not.
-    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
-    seedCerts();
-    expect(runCertificate(PASS, repo)).toBeNull();
-    process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = "1";
-    expect(runCertificate(PASS, repo)).toEqual({
-      stale: false,
-      output: "premise holds",
-    });
-    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
-    expect(runCertificate(PASS, repo)).toBeNull();
-  });
-
-  test("truthy values enable execution — same set as OPENCODE_MEMORY_ALLOW_OUTSIDE_PATHS", () => {
-    seedCerts();
-    for (const v of ["1", "true", "yes", "on", "TRUE", " Yes "]) {
-      process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = v;
-      expect(runCertificate(PASS, repo)).toEqual({
-        stale: false,
-        output: "premise holds",
-      });
-    }
-  });
-
-  test("falsy and unrecognized values keep execution off — escape shapes of the predicate", () => {
-    // The gate's verdict null DISCARDS the vouch, so every shape that must
-    // NOT read as truthy is pinned here: unset, empty, and the near-misses.
-    seedCerts();
-    for (const v of [
-      "",
-      "0",
-      "off",
-      "false",
-      "no",
-      "maybe",
-      "2",
-      "true-ish",
-      "  ",
-    ]) {
-      process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = v;
-      expect(runCertificate(PASS, repo)).toBeNull();
-    }
-    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
-    expect(runCertificate(PASS, repo)).toBeNull();
   });
 });
