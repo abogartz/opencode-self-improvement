@@ -1,0 +1,26 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 0fd69059e..693eee36a 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1501,7 +1501,7 @@ class DecimalField(Field):
+             return self.context.create_decimal_from_float(value)
+         try:
+             return decimal.Decimal(value)
+-        except decimal.InvalidOperation:
++        except (decimal.InvalidOperation, TypeError):
+             raise exceptions.ValidationError(
+                 self.error_messages['invalid'],
+                 code='invalid',
+diff --git a/tests/model_fields/test_decimalfield.py b/tests/model_fields/test_decimalfield.py
+index e284005aa..8b3d2e878 100644
+--- a/tests/model_fields/test_decimalfield.py
++++ b/tests/model_fields/test_decimalfield.py
+@@ -24,6 +24,8 @@ class DecimalFieldTests(TestCase):
+         msg = '“abc” value must be a decimal number.'
+         with self.assertRaisesMessage(ValidationError, msg):
+             f.to_python('abc')
++        with self.assertRaisesMessage(ValidationError, '“{}” value must be a decimal number.'.format({'key': 'value'})):
++            f.to_python({'key': 'value'})
+ 
+     def test_default(self):
+         f = models.DecimalField(default=Decimal('0.00'))

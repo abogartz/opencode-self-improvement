@@ -119,6 +119,7 @@ export function buildCapturePrompt(
     '- When guided, also output "original": the user\'s own words for this fact, copied VERBATIM from a user: line or the REQUESTS block — no paraphrase, no reordering, at most 300 characters. Omit original when no single user line states the fact.',
     "- Keep: decisions made, working commands, user preferences, blockers hit, durable context, conventions.",
     "- Skip: anything derivable from the code or git history, small talk, and details that only mattered inside this conversation.",
+    '- For rows you distill from the agent\'s own experiments (guided omitted): record what was OBSERVED and where — do not append a prescriptive scope or design verdict ("so the fix must stay scoped to X", "do not extend this to Y", "the fix should/should not cover Z"). A verdict baked into a memory row becomes a rule later sessions obey without re-deriving it, and the observation\'s own broader implications die with it. If the discovery hints at wider applicability, state the observation and stop there; the future session decides what follows. Exempt: working commands, environment facts, and `blocker` lessons (which follow their own attested-failure rules below).',
     ...(knownList
       ? [
           "- Already stored for this repo — do NOT output these or restatements of them:",

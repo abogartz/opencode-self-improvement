@@ -12,7 +12,6 @@ export function renderProposals(report: ProposalReport): string {
   const out: string[] = ["CONSOLIDATION PROPOSALS — nothing was written", ""];
   if (!report.plans.length) {
     out.push("  none — no cluster proved it could hold its reads.");
-    return out.join("\n");
   }
   for (const p of report.plans) {
     let projected = p.survivor;
@@ -37,6 +36,28 @@ export function renderProposals(report: ProposalReport): string {
       "",
     );
   }
+
+  // Unmeasured clusters are a sighting, not a proposal: the ledger has no
+  // read to replay, so the pass lists them and stops. Resolution stays a
+  // human decision on the rows themselves.
+  if (report.unmeasured.length) {
+    out.push(
+      "UNMEASURED CLUSTERS — listed, never proposed: the ledger has no read for any member",
+    );
+    for (const p of report.unmeasured) {
+      out.push(
+        `  ${p.id}  ${p.type}/${p.scope}  ${p.losers.length + 1} rows · weakest pair ${p.score.toFixed(3)}`,
+      );
+      for (const m of [p.survivor, ...p.losers])
+        out.push(`    ${m.ts}  ${flattenMemoryText(m.content.slice(0, 120))}`);
+      out.push(
+        "    unmeasured — resolve manually if the rows are truly the same",
+        "",
+      );
+    }
+  }
+  if (!report.plans.length) return out.join("\n");
+
   out.push(
     `STORE  ${report.rowsBefore} rows → ${report.rowsAfter} if every proposal is resolved · ` +
       `injected ${report.injectedBefore}c → ${report.injectedAfter}c`,

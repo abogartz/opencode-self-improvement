@@ -20,7 +20,7 @@ export const register: ToolRegister = (editor, deps) => {
     validated(RememberArgs, {
       name: "memory_remember",
       description:
-        "Store a memory after the 4-gate write pipeline validates it (canonical graph, stale refs, dupes). Blocked writes record evidence instead of persisting. Add `kw` — 3-5 aliases, synonyms, verb forms or the literal command a FUTURE session would search with — to make a row findable when the wording differs; keywords are indexed, never injected.",
+        "Store a memory after the 4-gate write pipeline validates it (canonical graph, stale refs, dupes). An explicit save carries what must outlive the session: decisions made, working commands, user preferences, blockers hit, durable context, conventions. Skip anything derivable from the code or git history, small talk, and details that only mattered inside this conversation; a fact true only for the current session belongs in `session: true`, which stores no durable row. Blocked writes record evidence instead of persisting. Add `kw` — 3-5 aliases, synonyms, verb forms or the literal command a FUTURE session would search with — to make a row findable when the wording differs; keywords are indexed, never injected.",
       async execute(args, context): Promise<{ content: string }> {
         const { sid } = toolIds(context);
         const candidate: WriteCandidate = {

@@ -1,0 +1,40 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 0fd69059e..7ac8b8281 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1501,7 +1501,7 @@ class DecimalField(Field):
+             return self.context.create_decimal_from_float(value)
+         try:
+             return decimal.Decimal(value)
+-        except decimal.InvalidOperation:
++        except (TypeError, ValueError, decimal.InvalidOperation):
+             raise exceptions.ValidationError(
+                 self.error_messages['invalid'],
+                 code='invalid',
+diff --git a/tests/model_fields/test_decimalfield.py b/tests/model_fields/test_decimalfield.py
+index e284005aa..912110cd1 100644
+--- a/tests/model_fields/test_decimalfield.py
++++ b/tests/model_fields/test_decimalfield.py
+@@ -25,6 +25,22 @@ class DecimalFieldTests(TestCase):
+         with self.assertRaisesMessage(ValidationError, msg):
+             f.to_python('abc')
+ 
++    def test_to_python_with_unexpected_types(self):
++        f = models.DecimalField(max_digits=4, decimal_places=2)
++        for value in [{}, [], {'a': 1}, [1, 2]]:
++            with self.subTest(value=value):
++                msg = '“%s” value must be a decimal number.' % value
++                with self.assertRaisesMessage(ValidationError, msg):
++                    f.to_python(value)
++
++    def test_clean_with_unexpected_types(self):
++        f = models.DecimalField(max_digits=4, decimal_places=2)
++        for value in [{}, {'a': 1}]:
++            with self.subTest(value=value):
++                msg = '“%s” value must be a decimal number.' % value
++                with self.assertRaisesMessage(ValidationError, msg):
++                    f.clean(value, None)
++
+     def test_default(self):
+         f = models.DecimalField(default=Decimal('0.00'))
+         self.assertEqual(f.get_default(), Decimal('0.00'))
