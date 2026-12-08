@@ -161,6 +161,42 @@ jobs:
       OPENCODE_VERSION: 2.4.1
     steps: *opencode_smoke_steps
 
+  # Host coverage is three legs and three check names — no matrix, because
+  # branch rulesets pin required checks by exact name (the note above `test`
+  # names the mechanism). The pins in `smoke` and `smoke-stable` install
+  # fixed builds; `smoke-latest` resolves the newest published build at run
+  # time, so a one-patch host drift lands as a red check there instead of
+  # going ungated. Builds between and beyond the pins are not individually
+  # gated. The coverage statement in docs/internals/development.md must name
+  # the same legs and pins — test/host/ci-workflow-host-pins.test.ts reads
+  # them out of this file and fails when the two disagree.
+  smoke-latest:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      # The resolved version is echoed so the run log names its build even
+      # when the pack below fails. `dist-tags.latest`, not a version sort:
+      # the package also carries beta and dev tags that must never be chosen.
+      - name: Install newest published opencode CLI
+        run: |
+          V=$(npm view @opencode/cli-linux-x64 dist-tags.latest)
+          echo "Resolved newest published opencode build: $V"
+          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/oc"
+          npm pack "@opencode/cli-linux-x64@$V" --pack-destination "$RUNNER_TEMP/oc"
+          tar -xzf "$RUNNER_TEMP/oc/opencode-cli-linux-x64-$V.tgz" -C "$RUNNER_TEMP/oc"
+          install -m 755 "$RUNNER_TEMP/oc/package/bin/opencode" "$HOME/.local/bin/opencode"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/opencode" --version
+      - name: Terminal smoke + BDD integration
+        run: bun run test:e2e
+
   oh-my-pi:
     if: github.event_name == 'pull_request'
     strategy:

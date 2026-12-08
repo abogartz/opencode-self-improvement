@@ -63,6 +63,7 @@ async function setup() {
       flushStatus: sessions.flushStatus,
       pullScope: PULL_SHIPPED,
       getCompactCapture: () => undefined,
+      getTurnCapture: () => undefined,
     },
   );
   await appendMemory({
