@@ -1098,10 +1098,11 @@ export function configureAutoCapture(
           );
         }
         // Zero candidates has two very different causes, and the split is
-        // the JSON decoder's verdict on the selected span — not a second
-        // look at the text. A reply whose span parsed as an array DID
-        // answer (the prompt makes a genuine empty the literal `[]`, and
-        // an array whose items all fail validation is still an answer); a
+        // the JSON decoder's verdict on the first span within the walk that
+        // decoded — not a second look at the text. A reply whose span parsed
+        // as an array DID answer (the prompt makes a genuine empty the
+        // literal `[]`, and an array whose items all fail validation is
+        // still an answer); a
         // reply that never decoded ran out of room mid-array, never
         // produced an array, or only closed a prose bracket —
         // `Draft [analysis].`, a Markdown link — that is not JSON, and

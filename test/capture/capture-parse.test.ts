@@ -204,11 +204,13 @@ describe("parseCandidates", () => {
 
 describe("parseCandidatesDecoded", () => {
   // The decode verdict is the ONLY evidence the lag receipt may use to
-  // call a reply an honest empty. What separates it from a span predicate
-  // is the balanced-but-not-JSON first span — `[analysis]`, a Markdown
-  // link: the span closes, the decoder still says false. Every pin below
-  // with `decoded: false` behind a CLOSED span is a pin a re-introduced
-  // span predicate turns red; the label cannot silently regress.
+  // call a reply an honest empty, and the verdict is the walk's: a
+  // balanced non-JSON span — `[analysis]`, a Markdown link — is a decoy
+  // the walk skips, so `decoded` is true exactly when some span within
+  // the attempt budget parsed as an array. The pins below gate both
+  // directions: a decoy in front of a complete array still decodes and
+  // stores its rows, a reply with no decodable span within the budget
+  // does not, and the label cannot silently regress either way.
   test("a decoded array sets decoded: literal [], all-rejected, and real rows", () => {
     expect(parseCandidatesDecoded("[]", 3)).toEqual({
       candidates: [],
@@ -250,11 +252,11 @@ describe("parseCandidatesDecoded", () => {
     ).toEqual({ candidates: [], decoded: false });
   });
 
-  test("a bracketed preamble first span never decodes, truncated or complete", () => {
-    // firstJsonArray locks onto [analysis]; the decoder's verdict on THAT
-    // span is the label's evidence. A complete valid array parked behind
-    // the decoy decodes no better than a cut-off one — the lost rows are
-    // the pre-existing extraction remainder, the honest label is here.
+  test("a bracketed preamble is walked past: truncated stays undecoded, complete stores its rows", () => {
+    // `[analysis]` is a decoy the walk skips: the verdict comes from the
+    // first span that parses as an array, not the first span that closes.
+    // A cut-off reply has no such span and stays undecoded; the complete
+    // array behind the decoy is the answer and its rows store.
     const truncated =
       'Draft [analysis]. Here are possible memories: [{"type":"context","scope":"x","content":"a convention that ran out of room mid-sentence';
     const complete = `Draft [analysis]. Here are possible memories: ${JSON.stringify([GOOD])}`;
@@ -263,14 +265,14 @@ describe("parseCandidatesDecoded", () => {
       decoded: false,
     });
     expect(parseCandidatesDecoded(complete, 3)).toEqual({
-      candidates: [],
-      decoded: false,
+      candidates: [GOOD],
+      decoded: true,
     });
   });
 
-  test("a Markdown-link prefix first span never decodes, truncated or complete", () => {
-    // [notes](https://example.com): firstJsonArray selects [notes], which
-    // is not JSON. Closure is not acceptance.
+  test("a Markdown-link prefix is walked past: truncated stays undecoded, complete stores its rows", () => {
+    // `[notes]` closes and is not JSON, so the walk skips it and the
+    // verdict comes from whatever span parses as an array after it.
     const truncated =
       '[notes](https://example.com) possible memories: [{"type":"context","scope":"x","content":"ruled out mid-sentence';
     const complete = `[notes](https://example.com) ${JSON.stringify([GOOD])}`;
@@ -279,9 +281,23 @@ describe("parseCandidatesDecoded", () => {
       decoded: false,
     });
     expect(parseCandidatesDecoded(complete, 3)).toEqual({
-      candidates: [],
-      decoded: false,
+      candidates: [GOOD],
+      decoded: true,
     });
+  });
+
+  test("the walk budget caps the decoys a reply can park in front of the answer", () => {
+    // The budget is the walk's only bound on a hostile reply: at most 16
+    // balanced spans are tried, so a payload hides behind at most 15
+    // decoys. Raising or lowering the constant moves one of these two
+    // expectations, and the walk stays constant in cost either way.
+    const payload = JSON.stringify([GOOD]);
+    expect(parseCandidatesDecoded(`${"[x] ".repeat(15)}${payload}`, 3)).toEqual(
+      { candidates: [GOOD], decoded: true },
+    );
+    expect(parseCandidatesDecoded(`${"[x] ".repeat(17)}${payload}`, 3)).toEqual(
+      { candidates: [], decoded: false },
+    );
   });
 
   test("no span, blank, and junk yield decoded: false (never throws)", () => {
