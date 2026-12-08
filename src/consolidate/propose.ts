@@ -36,6 +36,12 @@ import type { UseSignal } from "../telemetry/ledger.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { formatMemory } from "../inject/format.ts";
 import { scoreMemories, words } from "../recall/score.ts";
+import {
+  classifyPair,
+  droppedChunks,
+  MIN_CONTENT,
+  POLARITY_WORDS,
+} from "../recall/dedupe.ts";
 
 /** Default jaccard floor for "these two rows are the same statement". */
 export const DEFAULT_JACCARD = 0.55;
@@ -83,9 +89,57 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 }
 
 /**
+ * The read-side guard family (src/recall/dedupe.ts) applied to this pass's
+ * own tokens: the metric stays the content-only tokenizer, the guards decide
+ * which edges it may speak on. One predicate family, two consumers.
+ */
+function hasPolarity(toks: Set<string>): boolean {
+  for (const t of toks) if (POLARITY_WORDS.has(t)) return true;
+  return false;
+}
+
+function eqChunks(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * Same prose, different numbers: the short-chunk multisets agree except for
+ * the digit-bearing ones ("redis db 3" vs "redis db 4") — the fact change
+ * the read-side guard exists for. The read path compares the FULL multiset
+ * because words() is blind to every chunk of two characters or fewer; this
+ * pass's tokenizer keeps them, so a full comparison would read stopword
+ * drift as a fact change and split clusters whose prose genuinely differs —
+ * measured on the near-duplicate rows that motivate this pass, whose chunk
+ * multisets differ on stopword count alone (docs/adr/0012). The guard
+ * speaks only where this metric cannot: identical prose chunks, different
+ * numeric facts.
+ */
+function sameProseDifferentFact(a: Memory, b: Memory): boolean {
+  const da = droppedChunks(a.content);
+  const db = droppedChunks(b.content);
+  const sameProse = eqChunks(
+    da.filter((c) => !/[0-9]/.test(c)),
+    db.filter((c) => !/[0-9]/.test(c)),
+  );
+  const diffFacts = !eqChunks(
+    da.filter((c) => /[0-9]/.test(c)),
+    db.filter((c) => /[0-9]/.test(c)),
+  );
+  return sameProse && diffFacts;
+}
+
+/**
  * Candidate clusters of settled, same-scope, same-type rows that say the same
  * thing. Grouping is transitive on the jaccard edge (union-find), so a chain of
  * "almost the same" rows becomes one cluster instead of N/2 arbitrary pairs.
+ *
+ * The jaccard edge is guarded before it can union (docs/adr/0012): rows
+ * under MIN_CONTENT content tokens, pairs whose negation polarity differs,
+ * pairs whose prose chunks match but whose numeric facts differ, and
+ * additive pairs — one side's tokens wholly contained in the other's, the
+ * false positive ADR 0002 records — never share a candidate cluster.
  *
  * Open rows are excluded on purpose: an open thread is a live plan, not episodic
  * material to compress, and collapsing it would destroy the frontier the panel
@@ -100,7 +154,9 @@ export function clustersFor(
   const maxMembers = opts.maxMembers ?? 6;
   const pool = rows
     .filter((m) => !m.superseded_by && m.status !== "open" && m.content.trim())
-    .sort((a, b) => cmpTs(a.ts, b.ts));
+    .sort((a, b) => cmpTs(a.ts, b.ts))
+    .map((row) => ({ row, tokens: new Set(tokens(row.content)) }));
+  type Member = (typeof pool)[number];
 
   const parent = pool.map((_, i) => i);
   const find = (i: number): number => {
@@ -116,26 +172,42 @@ export function clustersFor(
     if (ra !== rb) parent[rb] = ra;
   };
 
-  const toks = pool.map((m) => new Set(tokens(m.content)));
+  const pairAllowed = (a: Member, b: Member): boolean =>
+    sameConsolidationScope(a.row, b.row) &&
+    a.tokens.size >= MIN_CONTENT &&
+    b.tokens.size >= MIN_CONTENT &&
+    hasPolarity(a.tokens) === hasPolarity(b.tokens) &&
+    !sameProseDifferentFact(a.row, b.row) &&
+    classifyPair(a.tokens, b.tokens) !== "addition";
+
   for (let i = 0; i < pool.length; i++) {
+    const a = pool[i]!;
     for (let j = i + 1; j < pool.length; j++) {
-      const a = pool[i]!;
       const b = pool[j]!;
-      if (!sameConsolidationScope(a, b)) continue;
-      if (jaccard(toks[i]!, toks[j]!) >= min) union(i, j);
+      if (pairAllowed(a, b) && jaccard(a.tokens, b.tokens) >= min) union(i, j);
     }
   }
 
-  const groups = new Map<number, Memory[]>();
-  pool.forEach((m, i) => {
+  const groups = new Map<number, Member[]>();
+  pool.forEach((member, i) => {
     const root = find(i);
-    const g = groups.get(root) ?? [];
-    g.push(m);
-    groups.set(root, g);
+    const members = groups.get(root) ?? [];
+    members.push(member);
+    groups.set(root, members);
   });
-  return [...groups.values()]
-    .filter((g) => g.length >= minMembers && g.length <= maxMembers)
-    .sort((a, b) => cmpTs(a[0]!.ts, b[0]!.ts));
+  return (
+    [...groups.values()]
+      .filter((g) => g.length >= minMembers && g.length <= maxMembers)
+      // A third row can connect two rows whose direct edge was vetoed. Check
+      // every pair before offering a component as one consolidation.
+      .filter((g) =>
+        g.every((i, offset) =>
+          g.slice(offset + 1).every((j) => pairAllowed(i, j)),
+        ),
+      )
+      .map((g) => g.map((member) => member.row))
+      .sort((a, b) => cmpTs(a[0]!.ts, b[0]!.ts))
+  );
 }
 
 /**
@@ -160,6 +232,8 @@ export interface MergePlan {
   id: string;
   scope: string;
   type: string;
+  /** Weakest pairwise jaccard inside the cluster. */
+  score: number;
   survivor: Memory;
   losers: Memory[];
   /** What the canonical row would look like. */
@@ -261,6 +335,14 @@ export function proposeCluster(
   const losers = cluster.filter((m) => m !== survivor);
   const merged = losers.reduce(absorbAliases, survivor);
   const reads = readsFor(cluster, allReads);
+  // The cluster's weakest pairwise jaccard: how close the least-similar
+  // members are. The report carries it; the floor already decided the
+  // cluster exists.
+  const clusterToks = cluster.map((m) => new Set(tokens(m.content)));
+  let score = 1;
+  for (let i = 0; i < clusterToks.length; i++)
+    for (let j = i + 1; j < clusterToks.length; j++)
+      score = Math.min(score, jaccard(clusterToks[i]!, clusterToks[j]!));
 
   // The bar the ticket sets: the merged row must catch at least as many of the
   // cluster's own reads as the BEST single member did on its own.
@@ -292,6 +374,7 @@ export function proposeCluster(
       .slice(-9)}`,
     scope: survivor.scope,
     type: survivor.type,
+    score,
     survivor,
     losers,
     merged,
@@ -307,7 +390,15 @@ export function proposeCluster(
 }
 
 export interface ProposalReport {
+  /** Accepted plans only — the ones carrying resolve commands. */
   plans: MergePlan[];
+  /**
+   * Clustered rows the ledger has never read: listed, never proposed.
+   * Visibility without mergeability is the bound.
+   */
+  unmeasured: MergePlan[];
+  /** Every cluster the pass found, accepted or not. */
+  clusters: number;
   rowsBefore: number;
   rowsAfter: number;
   injectedBefore: number;
@@ -316,7 +407,9 @@ export interface ProposalReport {
 
 /**
  * The pass: cluster, measure, keep only proposals that prove the reads survive.
- * Dry by construction — the caller decides whether anything is applied.
+ * Clusters the ledger has never read come back as `unmeasured` — visible in
+ * the report, never proposed. Dry by construction — the caller decides
+ * whether anything is applied.
  */
 export function proposeConsolidations(
   rows: Memory[],
@@ -324,14 +417,17 @@ export function proposeConsolidations(
   reads: ReadSet[],
   opts: ClusterOptions = {},
 ): ProposalReport {
-  const plans = clustersFor(rows, opts)
-    .map((c) => proposeCluster(rows, c, use, reads))
-    .filter((p) => p.accepted);
-  const absorbed = new Set<Memory>(plans.flatMap((p) => p.losers));
+  const clusters = clustersFor(rows, opts);
+  const plans = clusters.map((c) => proposeCluster(rows, c, use, reads));
+  const accepted = plans.filter((p) => p.accepted);
+  const unmeasured = plans.filter((p) => !p.accepted && p.reads.length === 0);
+  const absorbed = new Set<Memory>(accepted.flatMap((p) => p.losers));
   const injected = (list: Memory[]) =>
     list.reduce((n, m) => n + formatMemory(m).length, 0);
   return {
-    plans,
+    plans: accepted,
+    unmeasured,
+    clusters: clusters.length,
     rowsBefore: rows.length,
     rowsAfter: rows.length - absorbed.size,
     injectedBefore: injected(rows),

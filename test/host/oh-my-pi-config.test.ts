@@ -35,3 +35,35 @@ test("an explicit configuration path must exist and contain an options object", 
   writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"autoCapture":"false"}');
   expect(() => memoryOptions()).toThrow("must be boolean");
 });
+
+test("a cadence option must be a non-negative integer, with 0 the off switch", () => {
+  process.env.OMP_MEMORY_CONFIG = join(store.root, "cadence.json");
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":true}');
+  expect(() => memoryOptions()).toThrow(
+    "captureEveryNTurns must be a non-negative integer",
+  );
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":"abc"}');
+  expect(() => memoryOptions()).toThrow(
+    "captureEveryNTurns must be a non-negative integer",
+  );
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":-1}');
+  expect(() => memoryOptions()).toThrow(
+    "captureEveryNTurns must be a non-negative integer",
+  );
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":5}');
+  expect(memoryOptions().captureEveryNTurns).toBe(5);
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":"5"}');
+  expect(memoryOptions().captureEveryNTurns).toBe("5");
+  // 0 is the documented off switch (docs/reference/options.md): it passes
+  // the config layer untouched, in number and string form, and the shared
+  // parse (src/runtime/capture.ts) is what turns the trigger off with it.
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":0}');
+  expect(memoryOptions().captureEveryNTurns).toBe(0);
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, '{"captureEveryNTurns":"0"}');
+  expect(memoryOptions().captureEveryNTurns).toBe("0");
+  // Absent stays absent at the config layer: the shared parse
+  // (src/runtime/capture.ts) defaults it on at 5, so every adapter
+  // gets the same default.
+  writeFileSync(process.env.OMP_MEMORY_CONFIG, "{}");
+  expect(memoryOptions().captureEveryNTurns).toBeUndefined();
+});

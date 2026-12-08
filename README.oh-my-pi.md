@@ -8,8 +8,8 @@ the same store and project directory.
 Tested with **oh-my-pi 19.2.1**; published since 0.40.0. Upstream Pi is served
 by [the Pi adapter](README.pi.md); dsh is not supported by this adapter.
 
-**Install status: not verified on a real oh-my-pi host yet.** The registry route
-is only `--dry-run` evidence, so no install command is claimed here.
+Install from the registry with `omp plugin install opencode-self-improvement`,
+then restart oh-my-pi. Run for real on oh-my-pi 19.2.1: 0.42.8 installed.
 
 **Auto-capture is enabled by default in interactive/RPC sessions.** It makes an
 additional call to your selected model using conversation text after a

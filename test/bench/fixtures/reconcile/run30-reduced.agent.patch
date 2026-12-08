@@ -1,0 +1,33 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 0fd69059e..bcd444b44 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1501,7 +1501,9 @@ class DecimalField(Field):
+             return self.context.create_decimal_from_float(value)
+         try:
+             return decimal.Decimal(value)
+-        except decimal.InvalidOperation:
++        except (decimal.InvalidOperation, TypeError, ValueError):
++            # Values of unsupported types (e.g. a dict) raise TypeError or
++            # ValueError rather than InvalidOperation.
+             raise exceptions.ValidationError(
+                 self.error_messages['invalid'],
+                 code='invalid',
+diff --git a/tests/model_fields/test_decimalfield.py b/tests/model_fields/test_decimalfield.py
+index e284005aa..3250c3d2c 100644
+--- a/tests/model_fields/test_decimalfield.py
++++ b/tests/model_fields/test_decimalfield.py
+@@ -24,6 +24,13 @@ class DecimalFieldTests(TestCase):
+         msg = '“abc” value must be a decimal number.'
+         with self.assertRaisesMessage(ValidationError, msg):
+             f.to_python('abc')
++        # Values of unsupported types (e.g. a dict assigned by mistake) raise
++        # a ValidationError rather than a TypeError.
++        for value in ({'a': 1}, [1, 2], object()):
++            with self.subTest(value=value):
++                msg = '“%s” value must be a decimal number.' % value
++                with self.assertRaisesMessage(ValidationError, msg):
++                    f.to_python(value)
+ 
+     def test_default(self):
+         f = models.DecimalField(default=Decimal('0.00'))

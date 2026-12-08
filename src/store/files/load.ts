@@ -91,6 +91,10 @@ export function toMemory(
       fields.klass === "spec" || fields.klass === "behavior"
         ? fields.klass
         : undefined,
+    verify:
+      typeof fields.verify === "string" && fields.verify
+        ? fields.verify
+        : undefined,
     original:
       typeof fields.original === "string" && fields.original
         ? fields.original

@@ -529,6 +529,60 @@ export function createInjectionEpochs({
           .filter((m) => mine.has(m.ts) && !cached.ownRows.has(m.ts))
           .map((m) => m.ts),
       );
+      // Rows THIS session retired after the freeze that were ACTIVE in the
+      // frozen bytes: the row existed when these bytes froze (row.ts <=
+      // cached.at) and the supersession chain from it is the session's own —
+      // it ends at a row the session itself wrote after the freeze and kept
+      // (in `extra`), passing only through rows THIS session wrote after the
+      // freeze. A chained own-update (A retired to B, B refined to C) ends
+      // at C: B is superseded and absent from `extra`, so a direct-successor
+      // check would miss it and the second update would move the epoch. The
+      // session's own curation is information it already has — it performed
+      // the updates and saw the results — so the counterfactuals below
+      // restore these rows to their pre-update state instead of letting the
+      // retired open set move the epoch and bust the prefix. Four bounds
+      // keep this from over-reaching:
+      //  - the timestamp bound excludes the session's OWN post-freeze rows
+      //    (written then retired — those are dropped whole via `extra`, never
+      //    resurrected; that is what broke a held two-step correction chain);
+      //  - !ridingRows leaves RIDING retirements to Branch 1, whose
+      //    restoreCorrections validates them (content match, visibility) — an
+      //    edited/redacted successor or a moved frontier therefore still busts
+      //    instead of being absorbed here;
+      //  - stillUsable keeps opt-out (no-cache-freeze) rows busting;
+      //  - the chain walk fails on any link the session did not write after
+      //    the freeze, so a foreign supersession anywhere in the chain still
+      //    moves the epoch.
+      const byTs = new Map(store.map((row) => [row.ts, row]));
+      // Does the supersession chain from `first` end at one of THIS session's
+      // own kept rows (in `extra`)? Every link after the retired row must be
+      // a post-freeze row the session itself wrote; a foreign row, a link the
+      // session did not write after the freeze, or a cycle fails the walk.
+      const ownChainEnds = (first: string): boolean => {
+        const seen = new Set<string>();
+        let ts: string | undefined = first;
+        while (ts !== undefined && !extra.has(ts)) {
+          if (seen.has(ts)) return false;
+          seen.add(ts);
+          const link = byTs.get(ts);
+          if (!link || !mine.has(ts) || link.ts <= cached.at) return false;
+          ts = link.superseded_by;
+        }
+        return ts !== undefined && extra.has(ts);
+      };
+      const sessionSuperseded = new Set<string>();
+      for (const row of store) {
+        const succ = row.superseded_by;
+        if (
+          succ &&
+          ownChainEnds(succ) &&
+          row.ts <= cached.at &&
+          !cached.ridingRows.has(row.ts) &&
+          stillUsable({ ...row, superseded_by: undefined })
+        ) {
+          sessionSuperseded.add(row.ts);
+        }
+      }
       if (restored?.tips.size) {
         const currentRiding = new Set(
           built.rode.map((m) => restored.tips.get(m.ts) ?? m.ts),
@@ -548,11 +602,17 @@ export function createInjectionEpochs({
             ),
           );
           // Restore at the original store position so tie-breaking sees the
-          // same order it would have seen without the update.
+          // same order it would have seen without the update. Rows this
+          // session retired outside the riding set are restored too (the
+          // predecessor branch wins, so a riding anchor is never double-
+          // counted), so a mixed curation — a verified riding correction
+          // plus a retired open row — still reproduces the frozen bytes.
           const counterfactual: Memory[] = [];
           for (const row of store) {
             const predecessor = restored.predecessors.get(row.ts);
             if (predecessor) counterfactual.push(predecessor);
+            else if (sessionSuperseded.has(row.ts))
+              counterfactual.push({ ...row, superseded_by: undefined });
             else if (remaining.has(row)) counterfactual.push(row);
           }
           const back = await buildMemorySection(sid, counterfactual, prompt);
@@ -581,9 +641,27 @@ export function createInjectionEpochs({
           }
         }
       } else if (extra.size) {
+        // Counterfactual = the injectable set as it stood at the freeze: drop
+        // the session's post-freeze additions, restore the rows it superseded
+        // (its own curation is information it already has), keep everything
+        // else. A pure-addition diff reproduces the frozen bytes exactly; so
+        // does an own-supersession diff. Another session's write stays in, so
+        // if it moved the bytes the comparison fails and the epoch moves —
+        // store changes from elsewhere are still real, and only the session's
+        // own writes are absorbed. Superseded rows are absent from `mems`
+        // (isInjectable excludes them), so this rebuilds from `store`, not by
+        // filtering `mems`.
+        const counterfactual: Memory[] = [];
+        for (const row of store) {
+          if (extra.has(row.ts)) continue;
+          if (sessionSuperseded.has(row.ts))
+            counterfactual.push({ ...row, superseded_by: undefined });
+          else if (isInjectable(row) && isVisibleTo(row, reader))
+            counterfactual.push(row);
+        }
         const back = await buildMemorySection(
           sid,
-          mems.filter((m) => !extra.has(m.ts)),
+          counterfactual,
           cached.prompt,
         );
         if (
