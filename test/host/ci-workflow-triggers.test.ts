@@ -135,6 +135,7 @@ test("the job list is the one a pull request has today", () => {
     "oh-my-pi",
     "pi",
     "smoke",
+    "smoke-latest",
     "smoke-stable",
     "test",
     "test-windows",

@@ -4,7 +4,7 @@ import type {
   MemoryRuntime,
   MemorySetupOptions,
 } from "../host/runtime.ts";
-import type { CompactCapture } from "../host/capture.ts";
+import type { CompactCapture, TurnCapture } from "../host/capture.ts";
 import { verifyCaptureLifetime } from "../host/capture-lifetime.ts";
 import { registerHooks, type RideAt } from "./events.ts";
 import { forgetUsage } from "../status/usage.ts";
@@ -176,6 +176,7 @@ async function setupAttributedMemory(
   // compaction hook calls it fire-and-forget; undefined means "off".
   // Declared here because the hook registers before capture.
   let onCompactCapture: CompactCapture | undefined;
+  let onTurnCapture: TurnCapture | undefined;
 
   const lifecycle = await registerHooks(host.lifecycle, {
     guarded,
@@ -199,6 +200,7 @@ async function setupAttributedMemory(
       console.warn(`[opencode-self-improvement] ${message}`),
     ),
     getCompactCapture: () => onCompactCapture,
+    getTurnCapture: () => onTurnCapture,
   });
 
   let capture: ReturnType<typeof configureAutoCapture> | undefined;
@@ -244,6 +246,7 @@ async function setupAttributedMemory(
       },
     });
     onCompactCapture = capture.onCompactCapture;
+    onTurnCapture = capture.onTurnCapture;
     await recordStartup(captureHost, options);
     return runtime;
   } catch (error) {

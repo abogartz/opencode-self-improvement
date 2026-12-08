@@ -1,19 +1,22 @@
 // Verified-memory surface (POC): run a row's certificate at render time. This
 // is the executable generalization of the contradiction surface — instead of a
 // constant the check reads out of the tree (findConstant), the row names a
-// script that asserts its own preconditions still hold. Two rules are inherited
-// from the contradiction surface and from DCM's cost gate:
-//   1. read-only is a CONVENTION the script author keeps, not a property the
-//      engine measures. The engine confines the script path to the memory root
-//      and gives the child a minimal environment, but nothing checks what the
-//      script does between those walls — an exit code cannot measure
-//      read-only;
+// script that asserts its own preconditions still hold. Two rules are enforced
+// in code, not kept as convention by the script author:
+//   1. nothing in the store executes unless the operator opted in — the
+//      certificate script runs only when OPENCODE_MEMORY_ALLOW_CERT_EXEC is
+//      truthy in the plugin process's own environment, read per call (same
+//      convention as OPENCODE_MEMORY_ALLOW_OUTSIDE_PATHS; off by default, so
+//      rows carrying a certificate render plain). Under opt-in the engine
+//      confines the script path to the memory root and gives the child a
+//      minimal environment, but what a RUNNING script does between those
+//      walls is unmeasured — an exit code cannot measure it. See SECURITY.md.
 //   2. cost-gated — a bounded timeout; an overrun or a missing script fails
 //      OPEN (the row renders plain), never fail-shut on injection.
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { memoryRoot } from "../core/config/paths.ts";
+import { allowCertExec, memoryRoot } from "../core/config/paths.ts";
 import { CODE_CHECKED_TAG } from "../core/tags.ts";
 import { type Memory } from "../store/model/memory.ts";
 
@@ -64,6 +67,11 @@ export function runCertificate(
   verify: string,
   repoDir: string,
 ): VerifyVerdict | null {
+  // Operator opt-in gate, read from the plugin process's environment per call
+  // (paths.ts convention, so a mid-session flip takes effect on the next call,
+  // not a module-load latch). Default off: no certificate script runs at all.
+  if (!allowCertExec()) return null;
+
   const certPath = confineCertificate(verify);
   if (!certPath) return null;
   try {

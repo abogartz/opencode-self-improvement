@@ -41,6 +41,7 @@ A remembered fact let a later session complete a task it otherwise failed. The b
 | --- | --- | --- | --- |
 | **Transport.** A fact learned in one session reaches a later session that provably cannot obtain it any other way | 5 per arm, with the empty-store floor verified first | `evo/Qwen3.8-Flash-Next-UD-Q4_K_XL`, local seat behind a recording proxy | empty store **0/5** (every failure: the artifact was never written), same store seeded **5/5**. Fixture leak-checked: no form of the answer is in any file the agent sees |
 | **Reuse.** A memory reduces the work on a task the agent already passes | 6 pairs | same seat | median of the six per-pair L2/L0 work ratios — sorted 0.54, 0.79, 0.84, 0.98, 1.06, 1.23, middle two averaged — **0.91×**, higher in 2 of 6, inside the pre-registered 0.80–1.25 band: **no measurable effect at 20% resolution**. An unrelated memory: **0.99×**, same estimator, higher in 3 of 6 |
+| **Notes.** Note-style memory rows solve a real fixture bug that order-style rows do not, and the quickest note-style runs finish in a fraction of the control's time | 24 runs on one Django fixture: 10 note-style and 13 order-style with memory carried forward between runs, 1 control with memory off | Qwen4-35B (low-thinking), a local llama.cpp box | note-style **8/10** solved (the last seven in a row), order-style **0/13**, control **1/1** at 848 s; the four quickest note-style runs finished in 128 to 243 seconds — 3.5 to 6.6 times faster than the control's single run |
 
 The transport result measures task completion. A token-saving or billing claim would require separate evidence.
 
@@ -57,6 +58,7 @@ The transport result measures task completion. A token-saving or billing claim w
 
 - **Keep context between sessions.** A keyword matcher brings relevant memories into the prompt within a 1,200-character budget by default. During compaction the plugin shares durable facts with the summarizer. [Recall quality](docs/internals/recall-quality.md) · [Prompt budgets and cache behavior](docs/internals/injection-cost.md)
 - **Check facts before saving.** Write gates check cited code and paths against the current tree, screen for near-duplicates and contradictions with retired memories, and log the reason for a refusal in `memory_evidence`. [Write gates](docs/internals/write-gates.md)
+- **Trust a row that carries a certificate.** A row can name a premise-certificate script that re-checks the row against the current repo when it is recalled. The engine does not execute store scripts unless the operator opts in with `OPENCODE_MEMORY_ALLOW_CERT_EXEC`; by default, rows carrying a certificate render plain. [Security](SECURITY.md) · [Environment variables](docs/reference/options.md)
 - **Keep project context scoped.** Memories live outside the repo in `~/.config/opencode/memory` by default. Use `OPENCODE_MEMORY_DIR` to move the store and `memory_remember global: true` for a preference you want across repos. [Repo scoping](docs/internals/repo-scoping.md) · [Secret redaction](docs/internals/secret-redaction.md)
 - **See and correct what it learned.** Inspect the memory block and blocked writes in `/memory` or `/memory-report`. Use `memory_update` to correct a memory, `memory_forget` to retire it, and `memory_undo` to restore a snapshot. Export or import JSONL to move the store. [Status and browser editor](docs/reference/surfaces.md) · [Export and import](docs/internals/export-import.md)
 
@@ -73,11 +75,13 @@ Zero configuration is the default.
 | `injectBudget` | `1200` | Character cap on the injected relevance block and each contextual pull. |
 | `frontierBudget` | `3 × injectBudget` | Character cap on the session-start open-threads block. A thread longer than the budget is not injected and is reported as omitted. |
 
-Everything else goes in the object form of the plugin entry — capture options, `contradictionSurface`, `notifyBlocked`, the contextual pull's scope — documented in [docs/reference/options.md](docs/reference/options.md). Read [docs/reference/flags.md](docs/reference/flags.md) before flipping `OPENCODE_MEMORY_DEDUP`, `OPENCODE_MEMORY_SYMPTOM` or `OPENCODE_MEMORY_QUERY_GATE` — each switches off behaviour a measurement decided.
+Everything else goes in the object form of the plugin entry — capture options, `contradictionSurface`, `notifyBlocked`, the contextual pull's scope — documented in [docs/reference/options.md](docs/reference/options.md). Read [docs/reference/flags.md](docs/reference/flags.md) before flipping `OPENCODE_MEMORY_DEDUP`, `OPENCODE_MEMORY_SYMPTOM`, `OPENCODE_MEMORY_ORDER` or `OPENCODE_MEMORY_QUERY_GATE` — each switches off behaviour a measurement decided.
 
 ## Auto-capture
 
 At turn-end and compaction, auto-capture can use a model call to propose up to `captureMax` candidates (default 3), through the same write gates as manual saves, with a 5-minute cooldown per session and trigger. An invalid `captureModel` disables it with a startup warning; the setting expects `provider/id`. Prefer a `captureModel` that does not think: one recorded call (n=1, cache excluded) on seat `evo/Qwen3.8-Flash-Next-UD-Q4_K_XL` decoded 1,232 completion tokens for a ~1,200-token prompt, only ~343 of them the JSON answer — one call's shape, not a cost claim.
+
+It also fires mid-session, on a cadence: after `captureEveryNTurns` usage receipts that are new to the session's accounting have counted, a capture pass runs. The default is 5 — the cadence the knob was benchmarked at, in issue #666. What counts as one receipt differs by adapter, so 5 is not 5 turns on any of them. The full row, including how to turn the trigger off (`0`, on every adapter), is in [docs/reference/options.md](docs/reference/options.md).
 
 Auto-capture is on by default and sends conversation content to your configured model — reasoning excluded, credentials best-effort scrubbed — until you set `autoCapture` to `false`.
 

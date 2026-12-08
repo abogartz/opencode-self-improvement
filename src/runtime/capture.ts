@@ -4,7 +4,9 @@ import type {
   CompactCapture,
   CaptureTranscript,
   MemoryCaptureHost,
+  TurnCapture,
 } from "../host/capture.ts";
+import type { SessionUsage } from "../host/observations.ts";
 import { existsSync } from "node:fs";
 import {
   CaptureRequestError,
@@ -166,6 +168,7 @@ export function configureAutoCapture(
   { instanceDir, gateContext, guarded, onGuidedPromoted }: CaptureDependencies,
 ) {
   let onCompactCapture: CompactCapture | undefined;
+  let onTurnCapture: TurnCapture | undefined;
   let captureCleanup: (() => Promise<void>) | undefined;
   if (options.autoCapture !== false) {
     const captureModelOpt = options.captureModel;
@@ -189,6 +192,40 @@ export function configureAutoCapture(
     // capture instead of re-reading the whole session every time.
     const captureOnSignal = options.captureOnSignal === true;
     const captureDelta = options.captureDelta === true;
+    // Turn-cadence trigger: fire a capture pass every N usage receipts
+    // that are new to the session's accounting, per session. Default on at
+    // 5, the cadence the knob was benchmarked at, so auto-capture is
+    // observable mid-run; a headless run delivers its single turn-end
+    // event only at process exit, where the pass is cut off before it
+    // finishes. An explicit 0 stays the off switch.
+    const turnCadenceRaw = options.captureEveryNTurns;
+    // A positive integer or nothing. Booleans are excluded on purpose:
+    // Number(true) is 1, the most aggressive cadence there is, and a typo
+    // must not buy it. A numeric string is accepted like every other
+    // numeric option. An explicit invalid value still fails closed to off
+    // with one warning - a visible off, like an explicit 0 - and never
+    // substitutes the default silently, the captureModel rule above:
+    // guessing what the user typed is worse than the tax it replaces.
+    const turnCadenceValue =
+      typeof turnCadenceRaw === "number" ||
+      (typeof turnCadenceRaw === "string" && turnCadenceRaw.trim() !== "")
+        ? Number(turnCadenceRaw)
+        : Number.NaN;
+    const captureEveryNTurns =
+      turnCadenceRaw === undefined
+        ? 5
+        : Number.isSafeInteger(turnCadenceValue) && turnCadenceValue > 0
+          ? turnCadenceValue
+          : 0;
+    if (
+      turnCadenceRaw !== undefined &&
+      turnCadenceRaw !== 0 &&
+      !captureEveryNTurns
+    ) {
+      console.warn(
+        `[opencode-self-improvement] captureEveryNTurns ${JSON.stringify(turnCadenceRaw)} is not a positive integer; turn-cadence capture is off.`,
+      );
+    }
     const modelRef = omitted ? null : parseModelRef(captureModelOpt);
     if (!omitted && !modelRef) {
       // Invalid explicit model: skip registering the whole subscription
@@ -226,7 +263,7 @@ export function configureAutoCapture(
       };
       async function runPass(
         sid: string,
-        trigger: "idle" | "compaction",
+        trigger: "idle" | "compaction" | "turn",
         gate: GateContext,
         messages?: CaptureTranscript,
       ): Promise<void> {
@@ -291,7 +328,7 @@ export function configureAutoCapture(
           if (!(error instanceof CaptureRequestError)) {
             if (trigger === "compaction") throw error;
             console.warn(
-              `[opencode-self-improvement] auto-capture (idle) hook failed (ignored): ${safeErrorMessage(error)}`,
+              `[opencode-self-improvement] auto-capture (${trigger}) hook failed (ignored): ${safeErrorMessage(error)}`,
             );
           }
         } finally {
@@ -353,7 +390,7 @@ export function configureAutoCapture(
       async function captureSession(
         sid: string,
         seeded: string,
-        trigger: "idle" | "compaction",
+        trigger: "idle" | "compaction" | "turn",
         seededMsgs: CaptureTranscript | undefined,
         // Frozen before the first await so a session move cannot re-stamp receipts.
         gate: GateContext,
@@ -1290,6 +1327,93 @@ export function configureAutoCapture(
           );
         };
       }
+
+      // Turn-cadence trigger: one capture pass every `captureEveryNTurns`
+      // usage receipts that are new to the session's accounting, per
+      // session. No time cooldown: the counter IS the cadence (that is the
+      // knob under measurement).
+      //
+      // A receipt counts when it is new to accounting, mirroring the rules
+      // in src/status/usage.ts: a cumulative (or message-less) receipt is a
+      // session total, and a total already seen for the session does not
+      // count; a message receipt counts once per messageID, so a streaming
+      // update that overwrites its own receipt does not count again. That
+      // is what keeps the lifecycle re-emissions of a cumulative snapshot -
+      // pi reports the session total at session_start, after every agent
+      // loop, at session_tree, and at shutdown - from advancing the
+      // cadence without a new request behind them.
+      //
+      // The per-session in-flight rule suppresses ticks while a pass runs,
+      // which absorbs the capture's own generateText usage events while it
+      // is in flight. A usage event delivered after the pass completes is
+      // counted like any other, so at cadence 1 a late event can schedule
+      // the next pass; that is the most aggressive setting this knob
+      // offers, and the reason the parse above accepts a positive integer
+      // and nothing else.
+      if (captureEveryNTurns > 0) {
+        const turnCounts = new Map<string, number>();
+        const turnInFlight = new Set<string>();
+        // Freshness state, keyed and evicted like turnCounts: a long-lived
+        // process must not grow one entry per session forever.
+        const turnSeen = new Map<
+          string,
+          { total: string | null; messages: Set<string> }
+        >();
+        const isFreshUsage = (sid: string, usage: SessionUsage): boolean => {
+          let seen = turnSeen.get(sid);
+          if (!seen) {
+            if (turnSeen.size > 2000) {
+              for (const k of [...turnSeen.keys()].slice(0, 1000))
+                turnSeen.delete(k);
+            }
+            seen = { total: null, messages: new Set() };
+            turnSeen.set(sid, seen);
+          }
+          if (usage.cumulative || usage.messageID === undefined) {
+            const snapshot = [
+              usage.input,
+              usage.read,
+              usage.write,
+              usage.output,
+              usage.reasoning ?? "",
+            ].join("\u0000");
+            if (seen.total === snapshot) return false;
+            seen.total = snapshot;
+            return true;
+          }
+          if (seen.messages.has(usage.messageID)) return false;
+          seen.messages.add(usage.messageID);
+          return true;
+        };
+        onTurnCapture = (sid, usage) => {
+          if (controller.signal.aborted) return;
+          // Freshness first, so a stale snapshot never counts even when no
+          // pass is in flight, and a fresh one dropped mid-pass (the rule
+          // below) does not tick again after the pass.
+          if (!isFreshUsage(sid, usage)) return;
+          if (turnInFlight.has(sid)) return;
+          const next = (turnCounts.get(sid) ?? 0) + 1;
+          // Sessions churn and a long-lived process must not grow one entry
+          // per session forever; oldest-inserted go first (the cooldown's
+          // rule).
+          if (turnCounts.size > 2000) {
+            for (const k of [...turnCounts.keys()].slice(0, 1000))
+              turnCounts.delete(k);
+          }
+          turnCounts.set(sid, next);
+          if (next % captureEveryNTurns !== 0) return;
+          turnInFlight.add(sid);
+          // Same sync freeze as the other triggers: the gate context is
+          // resolved before the first await, so a session move mid-pass
+          // cannot re-stamp receipts.
+          const opGate = bindCapture(sid);
+          return track(
+            runPass(sid, "turn", opGate).finally(() =>
+              turnInFlight.delete(sid),
+            ),
+          );
+        };
+      }
     }
   } else if (options.captureOnCompact === true) {
     // autoCapture is the master switch, so an explicit false wins over a
@@ -1298,5 +1422,5 @@ export function configureAutoCapture(
       "[opencode-self-improvement] captureOnCompact is on but autoCapture is false; compaction capture stays disabled (autoCapture is the master switch).",
     );
   }
-  return { onCompactCapture, cleanup: captureCleanup };
+  return { onCompactCapture, onTurnCapture, cleanup: captureCleanup };
 }

@@ -51,6 +51,11 @@ let evilRan: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "osi-verified-"));
   process.env.OPENCODE_MEMORY_DIR = join(root, "memory");
+  // The suite's certs exercise the engine UNDER opt-in: every case below
+  // assumes the operator granted execution. The gate's own default-off
+  // behavior is pinned in the dedicated describe at the end of the file,
+  // with one per-channel default-off pin inside each channel describe.
+  process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = "1";
   mkdirSync(memoryRoot(), { recursive: true });
   repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
@@ -70,6 +75,7 @@ afterEach(() => {
   delete process.env.OPENCODE_MEMORY_DIR;
   delete process.env.OSI_LEAK_MARKER;
   removeStore(root);
+  delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
 });
 
 function writeCert(name: string, body: string): string {
@@ -273,6 +279,27 @@ describe("pull channel (contextualPull)", () => {
     expect(text).not.toContain("[code-checked]");
     expect(text).not.toContain(VOUCH);
   });
+
+  test("default off: a verified row renders plain on the pull too", async () => {
+    // N2: the pull channel's own default-off pin, not just the shared
+    // chokepoint call graph. The row still arrives; the verification layer
+    // does not.
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    seedCerts();
+    seedRow(
+      row({
+        content: "use table_manager.save(config, opts) to persist",
+        verify: PASS,
+        tags: [AUTO_CAPTURE_TAG],
+      }),
+    );
+    const text = await pullText();
+    expect(text).toContain("use table_manager.save(config, opts) to persist");
+    expect(text).toContain("[unverified]");
+    expect(text).not.toContain("[code-checked]");
+    expect(text).not.toContain(VOUCH);
+    expect(text).not.toContain("premise certificate:");
+  });
 });
 
 describe("recall tool channel (memory_recall)", () => {
@@ -322,5 +349,98 @@ describe("recall tool channel (memory_recall)", () => {
     expect(content).toContain("STALE (premise certificate failed)");
     expect(content).not.toContain("[code-checked]");
     expect(content).not.toContain(VOUCH);
+  });
+
+  test("default off: a verified row renders plain on recall too", async () => {
+    // N2: the recall tool's own default-off pin, beside the injection pin.
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    seedCerts();
+    seedRow(row({ verify: PASS, tags: [AUTO_CAPTURE_TAG] }));
+    const { content } = await loadTool().execute({ limit: 5 }, {});
+    expect(content).toContain("the deployment recipe holds");
+    expect(content).toContain("[unverified]");
+    expect(content).not.toContain("[code-checked]");
+    expect(content).not.toContain(VOUCH);
+    expect(content).not.toContain("premise certificate:");
+  });
+});
+
+describe("operator opt-in gate (OPENCODE_MEMORY_ALLOW_CERT_EXEC)", () => {
+  test("default off: the certificate never runs and runCertificate returns null", () => {
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    seedCerts();
+    const marker = join(root, "gate-ran");
+    writeCert("gate.sh", `touch '${marker}'\nexit 0`);
+    expect(runCertificate("gate.sh", repo)).toBeNull();
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test("default off: a verified row renders plain on the injection channel", async () => {
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    seedCerts();
+    const sel = await selectRelevant(
+      "deployment recipe",
+      3,
+      [row({ verify: PASS, tags: [AUTO_CAPTURE_TAG] })],
+      undefined,
+      undefined,
+      { repoDir: repo },
+    );
+    // The positive half of the plain-render promise: the row still reaches
+    // the model — content and the plain-render marker — only the
+    // verification layer is absent.
+    expect(sel.block).toContain("the deployment recipe holds");
+    expect(sel.block).toContain("[unverified]");
+    expect(sel.block).not.toContain("[code-checked]");
+    expect(sel.block).not.toContain(VOUCH);
+    expect(sel.block).not.toContain("premise certificate:");
+  });
+
+  test("the gate is read per call: a flip between two calls takes effect", () => {
+    // P3b's no-cache property, pinned on the gate itself: nothing latches at
+    // module load, so the second call sees the flag the first call did not.
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    seedCerts();
+    expect(runCertificate(PASS, repo)).toBeNull();
+    process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = "1";
+    expect(runCertificate(PASS, repo)).toEqual({
+      stale: false,
+      output: "premise holds",
+    });
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    expect(runCertificate(PASS, repo)).toBeNull();
+  });
+
+  test("truthy values enable execution — same set as OPENCODE_MEMORY_ALLOW_OUTSIDE_PATHS", () => {
+    seedCerts();
+    for (const v of ["1", "true", "yes", "on", "TRUE", " Yes "]) {
+      process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = v;
+      expect(runCertificate(PASS, repo)).toEqual({
+        stale: false,
+        output: "premise holds",
+      });
+    }
+  });
+
+  test("falsy and unrecognized values keep execution off — escape shapes of the predicate", () => {
+    // The gate's verdict null DISCARDS the vouch, so every shape that must
+    // NOT read as truthy is pinned here: unset, empty, and the near-misses.
+    seedCerts();
+    for (const v of [
+      "",
+      "0",
+      "off",
+      "false",
+      "no",
+      "maybe",
+      "2",
+      "true-ish",
+      "  ",
+    ]) {
+      process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = v;
+      expect(runCertificate(PASS, repo)).toBeNull();
+    }
+    delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    expect(runCertificate(PASS, repo)).toBeNull();
   });
 });
