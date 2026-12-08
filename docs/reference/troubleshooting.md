@@ -13,6 +13,7 @@ README points here rather than repeating the table.
 | `memory_init` rejects a call naming `mode` | The code-graph integration was removed (#231) and the tool schema refuses unknown arguments — drop `mode` from the call. Stamps written by older versions (their text carries `graph=`/`mode=`) still read fine; no re-init is forced. |
 | `Error: Plugin is not configured` right after `plugin add` | An opencode bug ([#54654](https://github.com/anomalyco/opencode/issues/54654)), not a config problem: the first `plugin list/check/update` against a cold background service reads the plugin inventory before activation finishes. The plugin is installed and loading — just run the command again. |
 | Reset all memories | Stop any running opencode session first, then delete `~/.config/opencode/memory/`. On Windows the delete fails with `EBUSY` while a session is live: the store lock is an open SQLite connection, and Windows will not delete a directory that contains one. |
+| Certificate opt-in on, but rows still render plain | The premise-certificate script runs under `sh`, so the plugin process needs `sh` on its `PATH`. On Windows, install Git for Windows (or any `sh`) and make sure it is on the host's `PATH`; with no shell to spawn, the run fails open and the row renders plain. See [Options and environment variables](options.md). |
 
 ## Common problems
 

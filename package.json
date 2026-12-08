@@ -49,6 +49,7 @@
     "command",
     "vendor",
     "docs",
+    "SECURITY.md",
     "README.md",
     "README.oh-my-pi.md",
     "LICENSE",
