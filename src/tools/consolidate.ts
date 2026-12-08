@@ -17,7 +17,7 @@ export const register: ToolRegister = (editor, deps) => {
     validated(ConsolidateArgs, {
       name: "memory_consolidate",
       description:
-        "Propose consolidations of near-duplicate settled rows — read-only, nothing is written. Clusters same-scope same-type rows by jaccard, picks the most recently used member as canonical (#42's rule: the row retrieval keeps landing on), and proposes it ONLY when replaying the cluster's own logged reads proves the merged row catches at least as many reads as the best single member did. A cluster with no recorded reads is reported as unmeasured, never merged on resemblance. Resolve a proposal with memory_merge_review; absorbed rows stay recoverable. The merge is deterministic — the canonical row is the survivor's prose plus the absorbed rows' aliases — because this plugin ships no model and a rewritten row cannot be diffed or audited.",
+        "Propose consolidations of near-duplicate settled rows — read-only, nothing is written. Clusters same-scope same-type rows by jaccard under the read path's duplicate guards — rows under the content floor, pairs where exactly one side carries a negation the other lacks, pairs whose prose matches but whose numeric facts differ, and pairs where one side's tokens are wholly contained in the other's never cluster — picks the most recently used member as canonical (#42's rule: the row retrieval keeps landing on), and proposes it ONLY when replaying the cluster's own logged reads proves the merged row catches at least as many reads as the best single member did. A cluster with no recorded reads is listed as unmeasured and never merged on resemblance. Resolve a proposal with memory_merge_review; absorbed rows stay recoverable. The merge is deterministic — the canonical row is the survivor's prose plus the absorbed rows' aliases — because this plugin ships no model and a rewritten row cannot be diffed or audited.",
       async execute(args, context): Promise<{ content: string }> {
         const { sid } = toolIds(context);
         const evidenceContext = captureEvidenceContext(sid);
@@ -40,6 +40,7 @@ export const register: ToolRegister = (editor, deps) => {
           "consolidate_propose",
           {
             clusters: shown.length,
+            clusters_unmeasured: report.unmeasured.length,
             rows: report.rowsBefore,
             would_drop: report.rowsBefore - report.rowsAfter,
           },

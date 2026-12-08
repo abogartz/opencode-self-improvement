@@ -74,6 +74,13 @@ export interface StoreCounts {
    * evidence is read — a missing number, never a zero that reads as free.
    */
   captureCost?: CaptureCost;
+  /**
+   * Consolidation scan of the active store: clusters found, how many the
+   * ledger can prove, how many have no recorded reads. Counts only — the
+   * named clusters are memory_consolidate's report. Undefined until the
+   * scan runs.
+   */
+  consolidation?: { clusters: number; provable: number; unmeasured: number };
 }
 
 /**
