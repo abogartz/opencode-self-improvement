@@ -289,9 +289,10 @@ function executeCertificateContent(
 
 /**
  * Run one row's certificate against `repoDir`. Returns null (fail open) when
- * the script is missing, unreadable, or overran its cost gate — those are
- * infrastructure failures, not drift, and must not poison injection. A clean
- * exit is VERIFIED; a non-zero exit is STALE with the script's own message.
+ * the script is missing, unreadable, not a regular file, or overran its cost
+ * gate — those are infrastructure failures, not drift, and must not poison
+ * injection. A clean exit is VERIFIED; a non-zero exit is STALE with the
+ * script's own message.
  */
 export function runCertificate(
   verify: string,
@@ -339,12 +340,16 @@ export function isVerifiedRender(
  * Run each row's certificate against `repoDir` and return the rows to render in
  * place of the originals. A passing row carries the code-checked tag (so the
  * `[code-checked]` marker vouches for it) plus the certificate's on-disk path;
- * a failing row is swapped for a flagged STALE line. Rows without `verify`, a
- * missing repoDir, an infrastructure failure (missing script, overrun), or a
- * row whose turn came after the render's aggregate budget was spent are absent
- * from the map — the caller renders them plain (fail open, never fail-shut on
- * delivery). `baseOf` supplies the row to upgrade when an earlier surface (the
- * contradiction check) already rewrote it; it defaults to the row itself.
+ * a failing row is swapped for a flagged STALE line. Rows without `verify`, or
+ * a missing repoDir, are absent from the map. An infrastructure failure
+ * (missing script, refusal, overrun, a spent render budget, or the gate being
+ * off) fails open: a row that carries CODE_CHECKED_TAG is returned with the
+ * tag stripped — capture writes that tag on numeric agreement with the tree,
+ * with no certificate run, and the marker may only ever mean "this render's
+ * certificate passed" — and any other row is absent. Either way the caller
+ * renders it plain (fail open, never fail-shut on delivery). `baseOf` supplies
+ * the row to upgrade when an earlier surface (the contradiction check) already
+ * rewrote it; it defaults to the row itself.
  *
  * Cost shape: the per-script gate is not the render's budget —
  * `budgetMs` bounds the fan-out's aggregate (default RENDER_BUDGET_MS), and a
@@ -353,11 +358,12 @@ export function isVerifiedRender(
  * lifetime cache would vouch a premise the tree has since drifted.
  *
  * Shared by EVERY model-facing render path — injection (selectRelevant), the
- * memory_recall tool, and the contextual pull — so a verified row is vouched
- * for no matter which channel delivers it. The first cut wired this into
- * injection only; run7-verify then watched recall and pull render the same
- * rows as `[unverified]`, because the model consumed the verified tier through
- * those two channels and neither reached the certificate step.
+ * memory_recall tool, the contextual pull, the compaction anchor, and the
+ * frontier — so a verified row is vouched for no matter which channel delivers
+ * it. The first cut wired this into injection only; run7-verify then watched
+ * recall and pull render the same rows as `[unverified]`, because the model
+ * consumed the verified tier through those two channels and neither reached
+ * the certificate step.
  */
 export function certificatesFor(
   rows: readonly Memory[],
@@ -398,7 +404,24 @@ export function certificatesFor(
         }
       }
     }
-    if (!v) continue;
+    if (!v) {
+      // Fail open: the certificate never answered (missing, refused, overrun,
+      // budget spent, or gate off), so nothing in this render vouched for the
+      // row. An inherited CODE_CHECKED_TAG must not ride: the [code-checked]
+      // marker would vouch while no certificate passed, and the channels'
+      // caveat (which requires a pass) would decline to ride beside it. Strip
+      // it exactly as the stale branch does. Only rows that actually carry the
+      // tag enter the map, so a stripped row never widens the caveat-fit
+      // header for rows that will render unverified.
+      const plain = baseOf ? baseOf(m) : m;
+      if ((plain.tags ?? []).includes(CODE_CHECKED_TAG)) {
+        out.set(m, {
+          ...plain,
+          tags: (plain.tags ?? []).filter((t) => t !== CODE_CHECKED_TAG),
+        });
+      }
+      continue;
+    }
     // The memo keys on content, so a twin row's verdict can carry a twin's
     // path; the render quotes THIS row's confined path, never the memo's.
     const rv = { ...v, path: confined ?? v.path };
