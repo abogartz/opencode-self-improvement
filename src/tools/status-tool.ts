@@ -5,10 +5,13 @@ import {
   getDroppedOutcomeWrites,
   readLedger,
   readOutcomes,
+  readReads,
   readRides,
 } from "../telemetry/ledger.ts";
 import { formatMemory } from "../inject/format.ts";
 import { loadAll, malformedCount } from "../store/files/load.ts";
+import { proposeConsolidations } from "../consolidate/propose.ts";
+import { isInjectable } from "../store/model/predicates.ts";
 import {
   isVisibleTo,
   readerForSession,
@@ -41,7 +44,7 @@ export const register: ToolRegister = (editor, deps) => {
     validated(EmptyArgs, {
       name: "memory_status",
       description:
-        "Read-only memory report: CONTEXT (this session's injected block, budget use, cumulative ride and abstentions), CACHE (changed epochs and provider-reported cache receipts; byte changes are not a cache-miss estimate), the block verbatim, recent blocked writes visible to this reader, STORE stats, and HARNESS ACTIVITY (combined and per-harness retrievals, reported session tokens, and capture estimates). Aggregate counts cover the shared store across repositories; memory ownership stays project/global. No model call.",
+        "Read-only memory report: CONTEXT (this session's injected block, budget use, cumulative ride and abstentions), CACHE (changed epochs and provider-reported cache receipts; byte changes are not a cache-miss estimate), the block verbatim, recent blocked writes visible to this reader, STORE stats including consolidation cluster counts (clusters, provable, unmeasured — an unmeasured cluster is never merged without proven reads), and HARNESS ACTIVITY (combined and per-harness retrievals, reported session tokens, and capture estimates). Aggregate counts cover the shared store across repositories; memory ownership stays project/global. No model call.",
       async execute(_args, context): Promise<{ content: string }> {
         // In-process truth: the live epoch + ledger, fresher than any file.
         const sid = toolIds(context).sid;
@@ -84,6 +87,20 @@ export const register: ToolRegister = (editor, deps) => {
         // the plugin's own model calls, billed. Same evidence read, so
         // the number cannot disagree with the lag line above it.
         store.captureCost = captureCost(evidenceLines);
+        // Consolidation sight: the same scan memory_consolidate runs, counted.
+        // Machine-wide like the other STORE numbers, and counts only — the
+        // named clusters are the tool's report, and a status call must not
+        // mutate store bytes.
+        const scan = proposeConsolidations(
+          act.filter(isInjectable),
+          ledger.byRow,
+          await readReads(),
+        );
+        store.consolidation = {
+          clusters: scan.clusters,
+          provable: scan.plans.length,
+          unmeasured: scan.unmeasured.length,
+        };
         const harnessActivity = summarizeHarnessActivity(
           evidenceLines,
           await readLines(hitsFile()),

@@ -15,6 +15,7 @@ import {
   lastSeenSid,
   type SessionState,
   type ToolResult,
+  type Finding,
 } from "../core/state.ts";
 
 export interface AfterInput {
@@ -56,6 +57,73 @@ const RECENT_EVIDENCE_CALLS = 10;
 // grows this to hundreds of thousands of entries, and 4,096 is where the
 // tail is cut.
 export const CALLS_CAP = 4096;
+
+// ---- Attested findings ------------------------------------------------------
+// Empirical runtime-behavior facts — what a probe printed, what exception a
+// command surfaced — never reached the capture prompt: it rendered
+// conversation text only, and the only ledger-measured channel covered gate
+// failures. Measured on run29: 32 shell calls, every probe output absent from
+// every capture prompt (the prompt even said "No command failed in this
+// session"). These constants record the exception observations AT RECORD TIME,
+// on the full redacted text.
+export const FINDINGS_PER_CALL = 3;
+// Session recording budget, first-N-wins: a pathological resident session
+// cannot grow the findings ledger without bound (the CALLS_CAP philosophy —
+// the bound is the point).
+export const FINDINGS_SESSION_BUDGET = 24;
+// The message run is capped at record time so a rendered entry stays bounded;
+// the regex below is built from this constant, so the two cannot drift.
+export const FINDING_MSG_CHARS = 160;
+// The predicate the design was measured with (repro P3, run29 material): a
+// capitalized identifier ending in Error/Exception, followed by a colon-or-
+// space and a message run. `[:\s]+` may cross a newline — the stated residual
+// is that source-quoted output can then carry a non-empty message; the
+// message floor kills the measured empty-message class, the block frames
+// observations for model judgment, and the availability layer refuses pure
+// restatements at the write boundary.
+const FINDING_RE = new RegExp(
+  String.raw`\b([A-Z][A-Za-z0-9_]*(?:Error|Exception))\b[:\s]+([^\n]{0,${FINDING_MSG_CHARS}})`,
+  "g",
+);
+// Dedupe key: type plus the first chars of the message, so dict/bytes/
+// object/complex TypeErrors from one probe output all survive (a type-only
+// dedupe collapses them — measured) while the same observation from a second
+// probe does not ride twice.
+const FINDING_DEDUPE_PREFIX = 40;
+
+/**
+ * Exception observations in one tool output, bounded at FINDINGS_PER_CALL.
+ * TOTAL like the rest of capture: empty or non-string text yields []. A
+ * finding needs a message with at least one alphanumeric character — the
+ * measured false-positive class is shell output quoting source
+ * (`except TypeError:`), whose message run is empty.
+ */
+export function extractFindings(text: string): Finding[] {
+  if (!text) return [];
+  const out: Finding[] = [];
+  const seen = new Set<string>();
+  for (const m of text.matchAll(FINDING_RE)) {
+    if (out.length >= FINDINGS_PER_CALL) break;
+    const type = m[1];
+    const msg = (m[2] ?? "").trim();
+    if (!type || !/[A-Za-z0-9]/.test(msg)) continue;
+    const key = findingKey({ type, msg });
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ type, msg });
+  }
+  return out;
+}
+
+/**
+ * The dedupe key of a finding: type plus message prefix. Exported so the
+ * window assembly (src/capture/policy.ts) dedupes with the SAME key the
+ * extractor used at record time — two key definitions would drift.
+ */
+export function findingKey(f: Finding): string {
+  return `${f.type}|${f.msg.slice(0, FINDING_DEDUPE_PREFIX)}`;
+}
+
 // Pending recovery stores IDs only; the full attribution ledger stays in calls.
 function trackPending(s: SessionState, rec: ToolResult): void {
   const pending = s.pendingGate;
@@ -176,6 +244,14 @@ export async function afterTool(
 
   const s = session(sid ?? "?");
   const turnKey = s.turnKey;
+  // Attested findings: exception observations from the FULL redacted
+  // output, at record time — the stored summary truncates traceback-shaped
+  // exceptions ("ImportEr…", measured), so the summary is not a source. Any
+  // tool's output is mined, not a bash/shell whitelist: run29's ledger already
+  // carried an "execute" probe tool, and a whitelist lets a host rename
+  // silently escape extraction with no test failing. First-N-wins budget.
+  const room = FINDINGS_SESSION_BUDGET - s.findingsTotal;
+  const found = room > 0 ? extractFindings(safeText).slice(0, room) : [];
   const rec: ToolResult = {
     call,
     tool,
@@ -184,7 +260,9 @@ export async function afterTool(
     status: null,
     arg: cmd || undefined,
     turn: s.turns,
+    ...(found.length ? { findings: found } : {}),
   };
+  if (found.length) s.findingsTotal += found.length;
   const family = tool === "bash" || tool === "shell" ? gateCmd(cmd) : null;
 
   // Generic capture (data, not chat). The output_summary is telemetry about

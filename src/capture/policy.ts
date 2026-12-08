@@ -12,6 +12,7 @@
 import type { CaptureTranscript } from "../host/capture.ts";
 import type { SessionState } from "../core/state.ts";
 import { conversationTurns, flattenTranscript } from "../runtime/transcript.ts";
+import { findingKey } from "./triggers.ts";
 
 /**
  * How many messages of a session's context a capture has already mined. The
@@ -304,6 +305,49 @@ export function attestedGateFailures(
       .some((l) => l.gateCheck && l.cmd === c.cmd && l.status === "PASS");
     if (recovered) return;
     out.push({ cmd: c.cmd, ...(c.arg ? { arg: c.arg } : {}) });
+  });
+  return out;
+}
+
+/**
+ * Exception observations recorded from this session's tool output, in
+ * the capture window. Sibling of attestedGateFailures: the same tracked
+ * contract (with no turn tracking the window is meaningless rather than
+ * empty), the same window filter by turn so delta passes do not re-mine and
+ * duplicate rows, the same cap of 8, and window-level dedupe by the key the
+ * extractor used at record time (type + message prefix).
+ *
+ * The findings were extracted at record time from the FULL redacted tool
+ * output (src/capture/triggers.ts) — not from the stored 80-char summary,
+ * which truncates traceback-shaped exceptions. `finding` is the rendered
+ * observation ("Type: message"); `arg` is the raw command that observed it —
+ * the caller redacts it at construction (ADR 0006 shape).
+ */
+export function attestedFindings(
+  s: SessionState,
+  sinceTurn: number,
+): { finding: string; arg?: string }[] {
+  // Same reasoning as attestedGateFailures: with no turn tracking the window
+  // is meaningless rather than empty, and a policy that quietly stops
+  // reporting observations is the failure mode this file exists to avoid.
+  const tracked = s.turns > 0;
+  const out: { finding: string; arg?: string }[] = [];
+  const seen = new Set<string>();
+  // Ledger order, not timestamps: `calls` is append-only, the same contract
+  // attestedGateFailures relies on for ordering.
+  s.calls.forEach((c) => {
+    if (!c.findings?.length) return;
+    if (tracked && (c.turn ?? 0) <= sinceTurn) return;
+    for (const f of c.findings) {
+      if (out.length >= 8) return;
+      const key = findingKey(f);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        finding: `${f.type}: ${f.msg}`,
+        ...(c.arg ? { arg: c.arg } : {}),
+      });
+    }
   });
   return out;
 }

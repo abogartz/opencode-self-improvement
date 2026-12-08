@@ -52,7 +52,10 @@ import {
   parseCandidatesDecoded,
   parseModelRef,
 } from "../capture/candidates.ts";
-import { claimVerdictFromContent } from "../capture/checked.ts";
+import {
+  claimVerdictFromContent,
+  materializePremiseCertificate,
+} from "../capture/checked.ts";
 import {
   findGuidedQuotes,
   mergeGuidedCandidates,
@@ -63,6 +66,7 @@ import { lagSince } from "../capture/lag.ts";
 import {
   advanceCaptureCursor,
   attestedGateFailures,
+  attestedFindings,
   captureCursor,
   captureSignalSince,
   deltaMessages,
@@ -70,7 +74,11 @@ import {
   prefixFingerprint,
   transcriptReplaced,
 } from "../capture/policy.ts";
-import { buildCapturePrompt } from "../capture/prompt.ts";
+import {
+  buildCapturePrompt,
+  MAX_FINDING_CITATION_CHARS,
+  MAX_FINDING_COMMAND_CHARS,
+} from "../capture/prompt.ts";
 import { sessionModel } from "../capture/session-model.ts";
 import {
   flattenTranscript,
@@ -596,6 +604,21 @@ export function configureAutoCapture(
             lessonSet.add(normWs(f.slice(sep + 3)).toLowerCase());
           }
         }
+        // Redact and flatten complete ledger fields before truncating them.
+        // The displayed observation is also the exact citation key.
+        const findings = attestedFindings(session(sid), cursor.turn).map(
+          ({ finding, arg }) => ({
+            observation: flattenMemoryText(redactSecrets(finding))
+              .trim()
+              .slice(0, MAX_FINDING_CITATION_CHARS)
+              .trimEnd(),
+            command: flattenMemoryText(redactSecrets(arg ?? ""))
+              .trim()
+              .slice(0, MAX_FINDING_COMMAND_CHARS)
+              .trimEnd(),
+          }),
+        );
+        const findingSet = new Set(findings.map((f) => f.observation));
         // Hoisted so its length can be billed below.
         // Redact the COMPLETE transcript, THEN apply the character budget
         //. Cropping first can start the window INSIDE a credential:
@@ -608,6 +631,7 @@ export function configureAutoCapture(
           redactSecrets(userProse).slice(-1500),
           knownRows,
           attested,
+          findings,
         );
         const promptChars = capturePrompt.length;
         // The receipt that a capture pass began, written SYNCHRONOUSLY at the
@@ -825,8 +849,16 @@ export function configureAutoCapture(
         // written — is untouched. Refusing every uncited blocker would delete
         // rows the store has always kept, and a provenance fix does not buy a
         // recall loss here.
+        //
+        // The findings gate extends the same contract to `finding` citations: a `learning` row
+        // that cites an attested finding is checked against the findings
+        // recorded from the tool ledger, with the same whole-field membership
+        // and the same monotone contract — a row without the field is
+        // untouched.
         let lessonsKept = 0;
         let lessonsRefused = 0;
+        let findingsKept = 0;
+        let findingsRefused = 0;
         // `availVerdicts` counts candidates the availability check matched;
         // `restatements` counts candidates refused because of it. Two numbers
         // because they answer different questions — one about the check, one
@@ -835,14 +867,24 @@ export function configureAutoCapture(
         let availVerdicts = 0;
         let restatements = 0;
         candidates = candidates.filter((c) => {
-          if (c.failure === undefined) return true;
-          const cite = normWs(c.failure).toLowerCase();
-          if (cite && lessonSet.has(cite)) {
-            lessonsKept++;
-            return true;
+          if (c.failure !== undefined) {
+            const cite = normWs(c.failure).toLowerCase();
+            if (cite && lessonSet.has(cite)) {
+              lessonsKept++;
+              return true;
+            }
+            lessonsRefused++;
+            return false;
           }
-          lessonsRefused++;
-          return false;
+          if (c.finding !== undefined) {
+            if (c.finding !== null && findingSet.has(c.finding)) {
+              findingsKept++;
+              return true;
+            }
+            findingsRefused++;
+            return false;
+          }
+          return true;
         });
         if (lessonsKept || lessonsRefused)
           await recordBestEffort(
@@ -853,6 +895,25 @@ export function configureAutoCapture(
               kept: lessonsKept,
               refused: lessonsRefused,
               attested: attested.length,
+              ...(modelTag ? { model: modelTag } : {}),
+            },
+            false,
+            sid,
+            captureGate.evidenceContext,
+          );
+        // The findings receipt mirrors auto_capture_lessons — attested
+        // is the size of the rendered block, kept/refused count the citation
+        // verdicts. A pass with no finding citations writes no line, exactly
+        // like the lessons line.
+        if (findingsKept || findingsRefused)
+          await recordBestEffort(
+            "auto_capture_findings",
+            {
+              session: sid,
+              trigger,
+              kept: findingsKept,
+              refused: findingsRefused,
+              attested: findings.length,
               ...(modelTag ? { model: modelTag } : {}),
             },
             false,
@@ -927,14 +988,13 @@ export function configureAutoCapture(
           // it) that names a constant the tree also names is checked before it
           // is stored. Only a contradiction refuses; "undecidable" is the
           // transport case and keeps the row, labelled.
+          const claimRepoDir =
+            captureReader.kind === "repo"
+              ? captureReader.scope.path
+              : undefined;
           const claim = c.guided
             ? { verdict: "undecidable" as const }
-            : claimVerdictFromContent(
-                captureReader.kind === "repo"
-                  ? captureReader.scope.path
-                  : undefined,
-                c.content,
-              );
+            : claimVerdictFromContent(claimRepoDir, c.content);
           const verdict = claim.verdict;
           if (verdict === "contradicts") {
             await recordBestEffort(
@@ -955,6 +1015,15 @@ export function configureAutoCapture(
             );
             continue;
           }
+          // Verified-tier writer: an agreed numeric claim also
+          // earns a render-time premise certificate — the engine materialises
+          // the check script (catalog: numeric-claim) and the row carries its
+          // store-relative reference. A claim outside the catalog keeps the
+          // row plain; the write choke point validates whatever rides through.
+          const premiseCert = materializePremiseCertificate(
+            claimRepoDir,
+            claim,
+          );
           const original = c.original;
           const durable: string[] = [];
           let outcome: Awaited<ReturnType<typeof runWriteGate>>;
@@ -973,6 +1042,7 @@ export function configureAutoCapture(
                 // renders it so the user's exact words ride the next session's
                 // request bytes.
                 ...(original ? { original } : {}),
+                ...(premiseCert ? { verify: premiseCert } : {}),
                 tags: [
                   AUTO_CAPTURE_TAG,
                   // the ONE case that earns `[code-checked]` — an inferred
@@ -1098,10 +1168,11 @@ export function configureAutoCapture(
           );
         }
         // Zero candidates has two very different causes, and the split is
-        // the JSON decoder's verdict on the selected span — not a second
-        // look at the text. A reply whose span parsed as an array DID
-        // answer (the prompt makes a genuine empty the literal `[]`, and
-        // an array whose items all fail validation is still an answer); a
+        // the JSON decoder's verdict on the first span within the walk that
+        // decoded — not a second look at the text. A reply whose span parsed
+        // as an array DID answer (the prompt makes a genuine empty the
+        // literal `[]`, and an array whose items all fail validation is
+        // still an answer); a
         // reply that never decoded ran out of room mid-array, never
         // produced an array, or only closed a prose bracket —
         // `Draft [analysis].`, a Markdown link — that is not JSON, and

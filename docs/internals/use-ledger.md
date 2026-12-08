@@ -115,6 +115,11 @@ Reinforcement is a tie-break only (`useBoost ≤ 1.0`): a recently used row wins
 tie and can never outrank a real score gap. In consolidation, the most recently
 used member of a cluster is never the merge loser.
 
+`memory_status` counts the consolidation scan — clusters, provable plans, and
+unmeasured clusters — from the same read-only pass `memory_consolidate` runs.
+Counts only: no store bytes are mutated, and an unmeasured cluster is never
+merged (docs/adr/0012).
+
 `never retrieved` is stated, not acted on. Pruning is your decision, and retired
 rows cannot inherit reinforcement: ledger rows are verified against the store on
 read.

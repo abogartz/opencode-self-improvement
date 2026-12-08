@@ -59,6 +59,37 @@ notebook: "list values raise ValueError, dict values raise TypeError, and a thre
 tuple is actually valid input." No row tells a later run what to conclude. Run 30 read run
 28's narrower recipe row and broadened the fix anyway — a note informs; an order obeys.
 
+## The second lever: reading the decision against the findings
+
+Run 29 is the case no memory lookup fixes. Its own probe printed `ValueError` for list
+inputs, its own grep surfaced the `(TypeError, ValueError)` precedent in
+`IntegerField.to_python`, and its final message cited that precedent — then it shipped
+`except (decimal.InvalidOperation, TypeError)` and never reconciled the difference. The
+evidence sat in its context window; nothing read the decision against it.
+
+Two levers answer that. The write-side one — making findings ledger-backed across runs,
+so a later run inherits what an earlier run observed — is a separate open ticket. The
+decision-side one is the reconciliation audit (`bench/runners/reconcile-audit.ts`): it
+reads a run's stored transcript and its agent patch, harvests exception classes from the
+outputs of the run's own code-executing probes, and checks them against the handler for
+the Decimal conversion in the patch's resulting code. A class clears if that handler covers it
+or the decision excludes it with a reason in writing — a mention in prose never clears.
+The audit never touches the
+grade: the owner-applied harness wiring writes the verdict into the metrics row as a
+separate `reconciled` field — documented as a diff, not yet applied — so "the fix passed"
+and "the decision reconciled" stay two measurements.
+
+Run 29 and run 30 are the contrast. Both probed the same conversions and both read the
+same precedent. Run 30's patch caught `(InvalidOperation, TypeError, ValueError)`; the
+audit says integrated. Run 29's patch caught two of the three and its decision cited the
+broader precedent without acting on it; the audit says unintegrated, with `ValueError`
+missing and the probe output attached. Across the five stored patched-series runs the
+audit reproduces the series exactly: run 28 integrated (its shallow failure is the
+grade's business, not the audit's), run 29 unintegrated, runs 30, 32, and 37 integrated.
+The prompt requirement that asks a run to reconcile before finalizing ships as a
+documented wiring diff (both hunks carried as text in PR #698's body); running it on a
+re-run series is an owner step, and until then the five verdicts above are the measurement.
+
 ## What this means for you
 
 Your agent's memory is an amplifier. With rows that read like notes, it amplifies what the

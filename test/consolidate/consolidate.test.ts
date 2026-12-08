@@ -245,6 +245,8 @@ describe("proposal rendering", () => {
   test("an empty report says nothing qualified, rather than saying nothing", () => {
     const text = renderProposals({
       plans: [],
+      unmeasured: [],
+      clusters: 0,
       rowsBefore: 4,
       rowsAfter: 4,
       injectedBefore: 100,

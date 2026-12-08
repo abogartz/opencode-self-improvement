@@ -7,8 +7,9 @@
 // versions this repo has actually been run against. The store imports
 // `node:sqlite`, which Bun first ships in 1.4.0, so the floor is the lowest
 // version the store can load, not merely the lowest ever run here. Pure
-// module: nothing here reads the environment; the caller (src/runtime/setup.ts)
-// injects the version string, so these helpers are unit-testable anywhere.
+// module: nothing here reads the environment; the callers inject the version
+// string — src/runtime/setup.ts on the warn path, the entry forwarders on the
+// refusal path — so these helpers are unit-testable anywhere.
 
 export const MIN_BUN: readonly [number, number, number] = [1, 4, 0];
 
@@ -47,4 +48,22 @@ export function bunFloorWarning(
   const shown =
     versionString === undefined ? "unknown" : JSON.stringify(versionString);
   return `[opencode-self-improvement] Bun version ${shown} is unrecognized (supported minimum ${floor}); memory features may misbehave.`;
+}
+
+// The refusal line for a host whose Bun is below MIN_BUN: the engine graph
+// imports node:sqlite (src/store/lock.ts), which Bun first ships in 1.4.0, so
+// below the floor the engine import cannot resolve and the entry prints this
+// line instead of letting the import throw. One sentence, six elements: the
+// prefix, the seen version, the floor, the cause, the inert consequence, and
+// the upgrade remedy. null in every other case: undefined is a Node host,
+// where the Bun floor is not the contract; an unparseable version never
+// blocks what cannot be proved broken; at or above the floor the engine loads.
+export function bunFloorRefusal(
+  versionString: string | undefined,
+): string | null {
+  if (typeof versionString !== "string") return null;
+  const seen = parseBunVersion(versionString);
+  if (!seen || cmpTriples(seen, MIN_BUN) >= 0) return null;
+  const floor = MIN_BUN.join(".");
+  return `[opencode-self-improvement] Bun ${seen.join(".")} is below the supported minimum ${floor} — this Bun has no node:sqlite, which the store's lock needs, so the plugin loaded with no tools and no hooks; upgrade the host runtime (OpenCode, or Bun itself) to ${floor} or newer.`;
 }
