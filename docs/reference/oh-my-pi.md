@@ -136,7 +136,7 @@ omp --extension /absolute/path/to/installation/memory-extension.ts
 
 Keep the configured entry point next to its installed dependency so the package
 import resolves. For a checkout trial, use an absolute import of that checkout's
-`src/adapters/oh-my-pi/extension.ts`. Load only one entry point per session.
+`oh-my-pi.ts`. Load only one entry point per session.
 Restart after changing settings; this is startup configuration, not live editing.
 To return to defaults, stop passing `--extension` and re-enable the plugin.
 
