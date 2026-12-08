@@ -13,9 +13,7 @@ import type { RuntimeDriver } from "../host/runtime-contract.ts";
 import { ControlledCall, Trace } from "../simulator/control.ts";
 
 /** Drive native extension callbacks with a controlled capture binding. */
-export async function piRuntimeDriver(
-  config: MemorySetupOptions,
-): Promise<RuntimeDriver> {
+export async function piRuntimeDriver(config: MemorySetupOptions) {
   const nativeTools = new Map<string, ToolDefinition>();
   const tools = new Map<string, MemoryTool>();
   const transcripts = new Map<string, CaptureTranscript>();
@@ -257,5 +255,19 @@ export async function piRuntimeDriver(
       await cleanup;
     },
   };
-  return driver;
+  return {
+    ...driver,
+    setCompletedRequests(sessionID: string, count: number) {
+      entries.set(
+        sessionID,
+        Array.from({ length: count }, () => ({
+          type: "message",
+          message: {
+            role: "assistant",
+            usage: { input: 20, cacheRead: 0, cacheWrite: 0, output: 10 },
+          },
+        })),
+      );
+    },
+  };
 }
