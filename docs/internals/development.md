@@ -11,12 +11,15 @@ rule stay in the README.
 | `bun run typecheck` | inside the job named `lint` | yes, under that name |
 | `bun run lint` | `lint` | yes |
 | `bun run test` | `test`, re-run in `test-windows` | `test` yes; `test-windows` reports only |
-| `bun run test:e2e` | `smoke`, `smoke-stable` | `smoke` only |
+| — | `coverage` | reports only — no threshold |
+| `bun run test:e2e` | `smoke`, `smoke-stable`, `smoke-latest` | `smoke` only |
 | `bun run test:oh-my-pi` | `oh-my-pi` on Linux and Windows | reports separately |
+| `bun run test:bun-floor` | `bun-floor` | reports separately for now |
+| `bun run test:pi` | `pi` on Linux and Windows | reports separately |
 
 `tsc --noEmit` has no check of its own in CI — it runs inside `lint`, so a green `lint` silently implies a green typecheck.
 
-Which event runs what: a pull request runs every job above — the `windows-latest` legs included; a push to `main` runs `lint`, `test` and `coverage` only, and `workflow_dispatch` is the same set as push. The Windows legs and the pinned-host smoke and adapter legs are held back from the push so that `main` re-runs stay cheap. The comment policy (`lint:comments`) runs only on pull requests: on a push there is no pull request and no base to compare added lines against, so the step is gated to `pull_request` rather than run against an empty diff.
+Which event runs what: a pull request runs every job above — the `windows-latest` legs included; a push to `main` runs `lint`, `test` and `coverage` only, and `workflow_dispatch` is the same set as push. The Windows, smoke and adapter legs are held back from the push so that `main` re-runs stay cheap. The comment policy (`lint:comments`) runs only on pull requests: on a push there is no pull request and no base to compare added lines against, so the step is gated to `pull_request` rather than run against an empty diff.
 
 `bun run lint` checks lint rules and TypeScript/TSX formatting, and CI calls the same command. Lint warnings stay advisory; formatting differences fail the check. Markdown commands, prose, JSON data and historical benchmark records are outside the formatter's scope.
 
@@ -71,17 +74,22 @@ integration bugs are resolved; this layout does not promise external compatibili
 
 ## What the smoke suite boots
 
-Both smoke jobs run the same suite and print the exact OpenCode CLI version.
-`smoke` checks the compatibility baseline, OpenCode 2.0.26. `smoke-stable` is
-informational and pins a stable OpenCode v2 release in the CI workflow. Update
-that pin by PR. Before retiring the baseline, document the new minimum
-supported host and announce how long the existing coverage will remain.
+The smoke jobs run the same suite and print the exact OpenCode CLI version.
+Three legs, three check names: `smoke` gates the compatibility baseline pin,
+OpenCode 2.0.26; `smoke-stable` is informational and gates the stable pin,
+OpenCode 2.4.1 — update that pin by PR. `smoke-latest` is informational and
+resolves the newest published build at run time from the npm `latest`
+dist-tag of `@opencode/cli-linux-x64`, so its build is whatever npm served
+when the check ran. Builds between and beyond the pins are not individually
+gated; a one-patch host drift lands on `smoke-latest` when it publishes.
+Before retiring the baseline, document the new minimum supported host and
+announce how long the existing coverage will remain.
 
 `e2e/` boots the **real opencode CLI** against each candidate in a fully isolated instance (fresh config, fresh db, fresh memory store, empty `HOME`) driven by a scripted OpenAI-compatible fake model — no API keys. It covers loading from the source tree and from the packed npm artifact installed runtime-deps-only, plus BDD flows for remember, recall, exact and near duplicates, ungrounded claims, and forget. Needs `opencode` on `PATH` locally, or set `OPENCODE_BIN`. A `test-windows` leg also runs the suite on Windows; it reports without gating merges.
 
 ## The published surface is `package.json`
 
-`exports` is the only import surface other code can reach (`.` → `index.ts`, `./tui` → `src/adapters/opencode/tui/panel.tsx`, `./oh-my-pi` → `src/adapters/oh-my-pi/extension.ts`); `files` is the packaging list. `files` covers `src/`, so anything reachable from an `exports` target ships, but a new top-level file or directory — or anything the plugin reads at runtime outside those paths — must be added to `files` or it works from the checkout and vanishes from the npm artifact. The packed-artifact load in `e2e/` turns that miss red.
+`exports` is the only import surface other code can reach (`.` → `index.ts`, `./tui` → `tui.ts`, `./oh-my-pi` → `oh-my-pi.ts`); `files` is the packaging list. `files` covers `src/`, so anything reachable from an `exports` target ships, but a new top-level file or directory — or anything the plugin reads at runtime outside those paths — must be added to `files` or it works from the checkout and vanishes from the npm artifact. The packed-artifact load in `e2e/` turns that miss red.
 
 ## Upstream Pi adapter
 

@@ -40,6 +40,24 @@ export interface CaptureCandidate {
    * format changes.
    */
   failure?: string;
+  /**
+   * Finding citation (attested findings): the empirical observation
+   * this `learning` row is about. Present only on a learning row, and only
+   * ever copied from the ATTESTED FINDINGS block the prompt was given — the
+   * runtime re-checks it against the findings recorded from the tool ledger
+   * and drops the ROW when it does not appear there. Null represents a
+   * malformed explicit citation. Same monotone contract as `failure`: a row without the field is untouched. Not stored — it is a
+   * write-time gate, so no row format changes.
+   */
+  finding?: string | null;
+}
+
+export const MAX_FINDING_CITATION_CHARS = 200;
+export const MAX_FINDING_COMMAND_CHARS = 80;
+
+interface PromptFinding {
+  observation: string;
+  command: string;
 }
 
 // Keywords are the vocabulary bridge for the strict-paraphrase wall, mined from
@@ -64,6 +82,7 @@ export function buildCapturePrompt(
   userProse = "",
   known = "",
   attested?: string[],
+  findings?: PromptFinding[],
 ): string {
   const prose = redactSecrets(userProse).trim();
   const knownList = redactSecrets(known).trim();
@@ -100,6 +119,7 @@ export function buildCapturePrompt(
     '- When guided, also output "original": the user\'s own words for this fact, copied VERBATIM from a user: line or the REQUESTS block — no paraphrase, no reordering, at most 300 characters. Omit original when no single user line states the fact.',
     "- Keep: decisions made, working commands, user preferences, blockers hit, durable context, conventions.",
     "- Skip: anything derivable from the code or git history, small talk, and details that only mattered inside this conversation.",
+    '- For rows you distill from the agent\'s own experiments (guided omitted): record what was OBSERVED and where — do not append a prescriptive scope or design verdict ("so the fix must stay scoped to X", "do not extend this to Y", "the fix should/should not cover Z"). A verdict baked into a memory row becomes a rule later sessions obey without re-deriving it, and the observation\'s own broader implications die with it. If the discovery hints at wider applicability, state the observation and stop there; the future session decides what follows. Exempt: working commands, environment facts, and `blocker` lessons (which follow their own attested-failure rules below).',
     ...(knownList
       ? [
           "- Already stored for this repo — do NOT output these or restatements of them:",
@@ -136,6 +156,34 @@ export function buildCapturePrompt(
             // occurred", which is a different claim: this session ran no gate at
             // all, or every gate it ran passed.
             "No command failed in this session: emit no `blocker` lesson row.",
+            "",
+          ]
+      : []),
+    // Attested findings. The failures block above is blind to probe
+    // material: a session whose probes all exited 0 attests nothing, and the
+    // facts the probes printed — exception types and messages, extracted at
+    // record time from the FULL tool output — reach the prompt only through
+    // this block. Measured on run29: 32 shell calls, every probe output
+    // absent from every capture prompt.
+    ...(findings
+      ? findings.length
+        ? [
+            "ATTESTED FINDINGS (exception observations from this session's tool ledger):",
+            ...findings.flatMap(({ observation, command }) => [
+              `  - Finding: ${observation}`,
+              ...(command ? [`    Command excerpt: ${command}`] : []),
+            ]),
+            "",
+            '- For each reusable observation, start a "learning" row with "When <symptom>: <fact>". Mention the observing command if shown.',
+            '- Copy the text after "Finding: " exactly into "finding". Use only observations from this list.',
+            "- Skip excerpts of source code. Include only causes and fixes the tool output verifies.",
+            "",
+          ]
+        : [
+            // Explicit, because silence here reads as "no empirical material
+            // was observed", which is a different claim: the session ran no
+            // exception-producing tool, or none printed an exception.
+            "No exception observations were recorded from this session's tool output: emit no `learning` row citing a finding.",
             "",
           ]
       : []),

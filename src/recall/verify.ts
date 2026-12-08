@@ -1,19 +1,47 @@
-// Verified-memory surface (POC): run a row's certificate at render time. This
+// Verified-memory surface: run a row's certificate at render time. This
 // is the executable generalization of the contradiction surface — instead of a
 // constant the check reads out of the tree (findConstant), the row names a
-// script that asserts its own preconditions still hold. Two rules are inherited
-// from the contradiction surface and from DCM's cost gate:
+// script that asserts its own preconditions still hold. Execution itself is
+// opt-in: nothing in the store runs unless OPENCODE_MEMORY_ALLOW_CERT_EXEC is
+// truthy in the plugin process's own environment — the check rides the shared
+// executor every certificate passes through, read per call, so a row carrying
+// a certificate renders plain until the operator grants it. Three rules are
+// inherited from the contradiction surface and from DCM's cost gate:
 //   1. read-only is a CONVENTION the script author keeps, not a property the
 //      engine measures. The engine confines the script path to the memory root
 //      and gives the child a minimal environment, but nothing checks what the
 //      script does between those walls — an exit code cannot measure
 //      read-only;
 //   2. cost-gated — a bounded timeout; an overrun or a missing script fails
-//      OPEN (the row renders plain), never fail-shut on injection.
-import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+//      OPEN (the row renders plain), never fail-shut on injection. The
+//      per-script gate is not the render's budget: certificatesFor spends at
+//      most RENDER_BUDGET_MS across the whole fan-out;
+//   3. the bytes that run are the bytes that were checked. The confinement
+//      check resolves the path; the open that follows refuses symlink swaps
+//      (O_NOFOLLOW) and executes a frozen copy, so a store writer racing the
+//      check cannot substitute the file the certificate runs.
+//
+// The writer validates references at the single write choke point
+// (store/files/append.ts): store-relative, confined, an existing regular
+// file. That validation is hygiene, not a vouch — the store is editable
+// out-of-band, so the render-time confinement below stays the enforcement
+// point.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { memoryRoot } from "../core/config/paths.ts";
+import { allowCertExec, memoryRoot } from "../core/config/paths.ts";
 import { CODE_CHECKED_TAG } from "../core/tags.ts";
 import { type Memory } from "../store/model/memory.ts";
 
@@ -36,14 +64,42 @@ export interface VerifyVerdict {
 const COST_GATE_MS = 5000;
 
 /**
+ * Aggregate wall-clock ceiling for ONE render's certificate fan-out. The
+ * per-script gate bounds a script, not the render: measured, two 1s
+ * certificates through certificatesFor took 2041ms — a sequential sum, worst
+ * case N rows × COST_GATE_MS. Once the budget is spent the remaining rows
+ * render plain — fail open, like any infrastructure failure.
+ *
+ * Verdicts are re-derived on every render: a verdict vouches the tree AS OF
+ * its run, and a lifetime cache would vouch a premise the tree has since
+ * drifted — the one thing a certificate exists to catch. What is shared
+ * within a render is the work: certificatesFor's memo runs each distinct
+ * certificate CONTENT once, however many rows name it.
+ */
+const RENDER_BUDGET_MS = 2 * COST_GATE_MS;
+
+/** Cap on certificate size: a "script" this large is not a certificate. */
+const MAX_CERT_BYTES = 1024 * 1024;
+
+/**
+ * Cap on certificate output. The redirect file is read to at most this
+ * size; output past it fails open (a null verdict) rather than quoting an
+ * unbounded string into the model-facing STALE line.
+ */
+const MAX_OUTPUT_BYTES = 1024 * 1024;
+
+/**
  * Confine a certificate reference to the memory root, or null. `verify` is
  * store data — a day-file field, reachable by anyone who can edit or copy the
  * store — so it is untrusted input: an absolute value or a `..` segment must
  * never point the child at a path outside the store, and a symlink inside the
  * store must not launder one out. A refused or missing script fails open like
  * any other infrastructure failure: the caller renders the row plain.
+ *
+ * Also the write choke point's validation rule (append.ts normalizeVerify):
+ * the writer must not store a reference this function would refuse at render.
  */
-function confineCertificate(verify: string): string | null {
+export function confineCertificate(verify: string): string | null {
   let root: string;
   try {
     root = realpathSync(memoryRoot());
@@ -63,6 +119,175 @@ function confineCertificate(verify: string): string | null {
 }
 
 /**
+ * Read the certificate's bytes through a pinned file descriptor. O_NOFOLLOW
+ * refuses a symlink AT OPEN: the confinement check above resolved the path a
+ * moment ago, and a swap between check and open is exactly the race this
+ * closes — the fd is pinned to the inode that was checked, so neither a swap
+ * before the open nor one after it can change the bytes read. fstat requires
+ * a regular file (not a directory, fifo or device), and the read is bounded.
+ */
+function readCertificateContent(certPath: string): Buffer | null {
+  let fd: number;
+  try {
+    fd = openSync(certPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_CERT_BYTES) return null;
+    const bytes = Buffer.alloc(MAX_CERT_BYTES + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, length);
+      if (!count) break;
+      length += count;
+    }
+    return length > MAX_CERT_BYTES ? null : bytes.subarray(0, length);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Read a certificate's redirected output after the child is gone. Bounded
+ * like the certificate read itself: a non-regular file or output past
+ * MAX_OUTPUT_BYTES fails open (null), never quotes an unbounded string. A
+ * backgrounded grandchild may still hold the file open; the read takes what
+ * is there, up to the cap.
+ */
+function readOutputFile(path: string): Buffer | null {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_OUTPUT_BYTES) return null;
+    const bytes = Buffer.alloc(stat.size);
+    let length = 0;
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, length);
+      if (!count) break;
+      length += count;
+    }
+    return bytes.subarray(0, length);
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Run the certificate's bytes in a frozen temp copy. The copy gives the
+ * executed file a life of its own: check-time and open-time see the same
+ * bytes, and nothing can swap the file under a running certificate. The kill
+ * is SIGKILL — the ceiling may not assume the child's cooperation: a
+ * certificate trapping SIGTERM blocked the synchronous render for its full
+ * duration until the gate stopped assuming death by SIGTERM.
+ *
+ * The child's stdout is redirected to a file, not a pipe, and that shape is
+ * measured, not assumed. A synchronous spawn with pipe stdio returns when
+ * every pipe writer has closed, so a certificate that backgrounds any
+ * process holding stdout blocks the render for the full gate and loses its
+ * vouch — measured on the pipe shape: a `sleep 6 & exit 0` certificate,
+ * direct child gone at 0ms, cost the render 5004-5006ms and a null verdict,
+ * at the 5s gate and under a 20s budget alike (the per-script timeout is
+ * min(gate, remaining)). With a file there is nothing to drain: the spawn
+ * returns when the direct child exits, so a backgrounded process — one that
+ * outlives the exit or the kill — cannot hold the render. What the gate
+ * still prices: a direct child that overruns costs the full gate and the
+ * row renders plain.
+ */
+function executeCertificateContent(
+  content: Buffer,
+  repoDir: string,
+  timeoutMs: number,
+  certPath: string,
+): { verdict: VerifyVerdict | null; spentMs: number } {
+  // Operator opt-in gate, read from the plugin process's environment per
+  // call. Every execution path passes through here — the single-row runner
+  // and certificatesFor's batch fan-out alike — so this one check covers
+  // every render channel; off by default, no certificate runs.
+  if (!allowCertExec()) return { verdict: null, spentMs: 0 };
+
+  const dir = mkdtempSync(join(tmpdir(), "osi-cert-"));
+  try {
+    const tmp = join(dir, "cert.sh");
+    writeFileSync(tmp, content, { mode: 0o700 });
+    const outPath = join(dir, "out.log");
+    let outFd: number;
+    try {
+      outFd = openSync(outPath, "w");
+    } catch {
+      // Unwritable temp dir: an infrastructure failure, fail open.
+      return { verdict: null, spentMs: 0 };
+    }
+    const t0 = Date.now();
+    try {
+      const r = spawnSync("sh", [tmp], {
+        timeout: timeoutMs,
+        killSignal: "SIGKILL",
+        // Minimal environment: the certificate gets the repo it checks and the
+        // PATH the shell needs. The plugin's own environment — tokens, keys,
+        // anything a host injects — is not the certificate's to inherit: the
+        // script is store data, and store data does not get the process's
+        // credentials by default.
+        env: { PATH: process.env.PATH ?? "", REPO_DIR: repoDir },
+        // stdout to a file, stderr ignored: nothing has ever quoted stderr
+        // (the STALE line quotes stdout), and a pipe here is what let a
+        // backgrounded process hold the render.
+        stdio: ["ignore", outFd, "ignore"],
+      });
+      const spentMs = Date.now() - t0;
+      const out = readOutputFile(outPath);
+      // A non-zero exit is the certificate answering: it ran, it disagreed.
+      if (typeof r.status === "number" && r.status !== 0) {
+        if (out === null) return { verdict: null, spentMs };
+        return {
+          verdict: {
+            stale: true,
+            output: out.toString("utf-8").trim(),
+            path: certPath,
+          },
+          spentMs,
+        };
+      }
+      if (r.status === 0) {
+        // A clean exit: the certificate's own stdout, capped. Output past
+        // the cap fails open, as the pipe shape's maxBuffer overflow did.
+        if (out === null) return { verdict: null, spentMs };
+        return {
+          verdict: {
+            stale: false,
+            output: out.toString("utf-8").trim(),
+            path: certPath,
+          },
+          spentMs,
+        };
+      }
+      // Timeout, ENOENT, or any spawn failure: fail open, render the row plain.
+      return { verdict: null, spentMs };
+    } finally {
+      closeSync(outFd);
+    }
+  } finally {
+    // Best-effort cleanup: a backgrounded process may still hold the output
+    // file (Windows refuses to unlink an open file), and a failed unlink
+    // must not turn a finished certificate into a render failure. A leaked
+    // temp dir is harmless.
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignored
+    }
+  }
+}
+
+/**
  * Run one row's certificate against `repoDir`. Returns null (fail open) when
  * the script is missing, unreadable, or overran its cost gate — those are
  * infrastructure failures, not drift, and must not poison injection. A clean
@@ -72,31 +297,12 @@ export function runCertificate(
   verify: string,
   repoDir: string,
 ): VerifyVerdict | null {
-  const certPath = confineCertificate(verify);
-  if (!certPath) return null;
-  try {
-    const out = execFileSync("sh", [certPath], {
-      encoding: "utf-8",
-      timeout: COST_GATE_MS,
-      // Minimal environment: the certificate gets the repo it checks and the
-      // PATH the shell needs. The plugin's own environment — tokens, keys,
-      // anything a host injects — is not the certificate's to inherit: the
-      // script is store data, and store data does not get the process's
-      // credentials by default.
-      env: { PATH: process.env.PATH ?? "", REPO_DIR: repoDir },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    return { stale: false, output: String(out).trim(), path: certPath };
-  } catch (e) {
-    const err = e as { status?: number; stdout?: unknown; stderr?: unknown };
-    // A non-zero exit is the certificate answering: it ran, it disagreed.
-    if (typeof err.status === "number" && err.status !== 0) {
-      const out = err.stdout ?? err.stderr ?? "";
-      return { stale: true, output: String(out).trim(), path: certPath };
-    }
-    // Timeout, ENOENT, or any spawn failure: fail open, render the row plain.
-    return null;
-  }
+  const confined = confineCertificate(verify);
+  if (!confined) return null;
+  const content = readCertificateContent(confined);
+  if (!content) return null;
+  return executeCertificateContent(content, repoDir, COST_GATE_MS, confined)
+    .verdict;
 }
 
 /** The flagged object a failed certificate renders in place of the prose. */
@@ -134,34 +340,72 @@ export function isVerifiedRender(
  * place of the originals. A passing row carries the code-checked tag (so the
  * `[code-checked]` marker vouches for it) plus the certificate's on-disk path;
  * a failing row is swapped for a flagged STALE line. Rows without `verify`, a
- * missing repoDir, or an infrastructure failure (missing script, overrun) are
- * absent from the map — the caller renders them plain (fail open, never
- * fail-shut on delivery). `baseOf` supplies the row to upgrade when an earlier
- * surface (the contradiction check) already rewrote it; it defaults to the row
- * itself.
+ * missing repoDir, an infrastructure failure (missing script, overrun), or a
+ * row whose turn came after the render's aggregate budget was spent are absent
+ * from the map — the caller renders them plain (fail open, never fail-shut on
+ * delivery). `baseOf` supplies the row to upgrade when an earlier surface (the
+ * contradiction check) already rewrote it; it defaults to the row itself.
+ *
+ * Cost shape: the per-script gate is not the render's budget —
+ * `budgetMs` bounds the fan-out's aggregate (default RENDER_BUDGET_MS), and a
+ * per-render memo runs each distinct certificate CONTENT once per render,
+ * however many rows name it. Verdicts are re-derived on every render: a
+ * lifetime cache would vouch a premise the tree has since drifted.
  *
  * Shared by EVERY model-facing render path — injection (selectRelevant), the
- * memory_recall tool, and the contextual pull — so a verified row is vouched for
- * no matter which channel delivers it. The first cut wired this into injection
- * only; run7-verify then watched recall and pull render the same rows as
- * `[unverified]`, because the model consumed the verified tier through those two
- * channels and neither reached the certificate step.
+ * memory_recall tool, and the contextual pull — so a verified row is vouched
+ * for no matter which channel delivers it. The first cut wired this into
+ * injection only; run7-verify then watched recall and pull render the same
+ * rows as `[unverified]`, because the model consumed the verified tier through
+ * those two channels and neither reached the certificate step.
  */
 export function certificatesFor(
   rows: readonly Memory[],
   repoDir: string | undefined,
   baseOf?: (m: Memory) => Memory,
+  budgetMs: number = RENDER_BUDGET_MS,
 ): Map<Memory, Memory> {
   const out = new Map<Memory, Memory>();
   if (!repoDir) return out;
+  const memo = new Map<string, VerifyVerdict | null>();
+  let spent = 0;
   for (const m of rows) {
     if (!m.verify) continue;
-    const v = runCertificate(m.verify, repoDir);
+    const confined = confineCertificate(m.verify);
+    let v: VerifyVerdict | null;
+    const remaining = budgetMs - spent;
+    if (remaining <= 0) {
+      // Aggregate budget spent: the row renders plain, fail open.
+      v = null;
+    } else {
+      const content = confined ? readCertificateContent(confined) : null;
+      if (!content || !confined) {
+        v = null;
+      } else {
+        const key = createHash("sha256").update(content).digest("hex");
+        if (memo.has(key)) {
+          v = memo.get(key) ?? null;
+        } else {
+          const run = executeCertificateContent(
+            content,
+            repoDir,
+            Math.min(COST_GATE_MS, remaining),
+            confined,
+          );
+          v = run.verdict;
+          spent += run.spentMs;
+          memo.set(key, v);
+        }
+      }
+    }
     if (!v) continue;
+    // The memo keys on content, so a twin row's verdict can carry a twin's
+    // path; the render quotes THIS row's confined path, never the memo's.
+    const rv = { ...v, path: confined ?? v.path };
     const base = baseOf ? baseOf(m) : m;
     out.set(
       m,
-      v.stale
+      rv.stale
         ? {
             ...base,
             // A failed certificate must not inherit CODE_CHECKED_TAG. Capture
@@ -171,7 +415,7 @@ export function certificatesFor(
             // beside a "rely on it" caveat. The tag may only ever mean "this
             // render's certificate passed", so the stale branch strips it.
             tags: (base.tags ?? []).filter((t) => t !== CODE_CHECKED_TAG),
-            content: staleLine(m, v),
+            content: staleLine(m, rv),
           }
         : {
             ...base,
@@ -179,7 +423,7 @@ export function certificatesFor(
             // #4: surface the certificate's on-disk path so a model that
             // insists on checking runs the (seconds) script instead of
             // re-deriving the fact from scratch.
-            content: `${base.content} [premise certificate: ${v.path} — if you must re-verify, run this script rather than re-deriving]`,
+            content: `${base.content} [premise certificate: ${rv.path} — if you must re-verify, run this script rather than re-deriving]`,
           },
     );
   }

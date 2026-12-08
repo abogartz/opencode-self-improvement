@@ -20,7 +20,7 @@ is the map. A new document anywhere under `docs/` must gain a line below —
   supported version floor.
 - [Options and environment variables](reference/options.md) — users: every knob in one
   place, including what an invalid value does.
-- [Research flags](reference/flags.md) — users who want the why: the three flags that
+- [Research flags](reference/flags.md) — users who want the why: the four flags that
   encode a measured finding rather than a preference, and the evidence behind
   each.
 - [Surfaces](reference/surfaces.md) — users: the four ways to see the same data, all
@@ -32,12 +32,16 @@ is the map. A new document anywhere under `docs/` must gain a line below —
 
 ## How it works, and what the measurements say
 
+- [Notes, not orders: what the memory benchmark proved](what-this-proved.md) — users and maintainers: twenty-four runs on one real Django bug, and the difference between a memory that compounds and a memory that walls.
 - [Auto-capture: what the evidence covers](internals/auto-capture-evidence.md) —
   maintainers: separates the three claims people confuse — the event fires,
   the write survives, the live store agrees.
 - [Contradiction authority: the code check and its limits](internals/contradiction-authority.md) —
   maintainers: how the plugin decides when what you said and what the code
   says disagree.
+- [Premise certificates: the verified-memory tier](internals/premise-certificates.md) —
+  maintainers: what writes a certificate, what the `[code-checked]` vouch
+  means, and why every failure mode renders the row plain.
 - [Write gates and promotion evidence](internals/write-gates.md) — maintainers: how a
   memory claim is checked before it lands, the way a pull request is.
 - [Repo scoping: identity, visibility and write refusal](internals/repo-scoping.md) —
