@@ -27,6 +27,7 @@ import {
   recordWriteBlocked,
 } from "../telemetry/record.ts";
 import { getCurrent, noteAuthored } from "../core/state.ts";
+import { AUTO_CAPTURE_TAG, USER_GUIDED_TAG } from "../core/tags.ts";
 import { MAX_WRITE_EVIDENCE_REFS } from "../capture/triggers.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { containsSecret, redactSecrets } from "../store/secrets.ts";
@@ -342,6 +343,55 @@ export function symptomRuleEnabled(
   );
 }
 
+/**
+ * The order-shape rule (auto-captured rows must record observations, not
+ * instructions about what to do) is ON unless OPENCODE_MEMORY_ORDER
+ * is off/0/false. Read per call so tests and automation can flip it
+ * without a restart — same shape as symptomRuleEnabled.
+ */
+export function orderRuleEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = env.OPENCODE_MEMORY_ORDER;
+  return (
+    raw === undefined ||
+    !(
+      raw === "0" ||
+      raw.toLowerCase() === "off" ||
+      raw.toLowerCase() === "false"
+    )
+  );
+}
+
+// The order-shape predicate: three narrow, subject-keyed patterns, each a
+// shape the benchmark's order row carried. Deliberately not mood matching —
+// observations carry modals about the code all the time ("the tuple must
+// have exactly three elements"), so the verdict pattern keys on the work
+// words and the imperative pattern only fires at a sentence head. Rephrased
+// verdicts outside the patterns still store; the append-only case bank
+// (test/gate/gate-order.test.ts) is the ratchet.
+const ORDER_PATTERNS: ReadonlyArray<[string, RegExp]> = [
+  // A verdict about the work: a work word and a modal in the same clause —
+  // a comma closes the clause, so an observation carrying a work word in
+  // one clause and a modal in another is not a verdict.
+  [
+    "verdict",
+    /\b(?:fix|solution|patch|change)\b[^.!?;,\n]*\b(?:must|should)\b/i,
+  ],
+  // A sentence-head imperative: do not / never / always.
+  ["imperative", /(?:^\s*|[\n.!?;]\s*)(?:do not|never|always)\b/i],
+  // A directive verb mid-sentence, where the head pattern cannot see it.
+  ["directive", /\b(?:do not|don't|must not)\s+(?:extend|apply|use)\b/i],
+];
+
+/** Which order shape the content carries, by pattern name; null when none. */
+export function orderShapeOf(content: string): string | null {
+  for (const [name, pattern] of ORDER_PATTERNS) {
+    if (pattern.test(content)) return name;
+  }
+  return null;
+}
+
 export async function runWriteGate(
   candidate: WriteCandidate,
   ctx: GateContext,
@@ -480,31 +530,73 @@ export async function runWriteGate(
   // searcher is typing the symptom, not the lesson. OPENCODE_MEMORY_SYMPTOM=off
   // is the escape hatch for automation holding a pre-0.28 backlog; the
   // backlog itself is repairable (scripts/symptom-fixer.ts), silence is not.
+  // New-vs-legacy distinction: a rewrite that carries the
+  // supersede target's content byte-identical is a metadata repair, not a
+  // new lesson. retagQuarantinedRows and metadata-only memory_update on a
+  // legacy row re-submit unchanged prose — blocking them would stall
+  // quarantine repair forever and make legacy rows uneditable. New prose
+  // against a supersedesTs is still a new lesson and still blocked.
+  // Shared by both content rules below.
+  const repair =
+    ctx.supersedesTs !== undefined &&
+    (await loadScope(candidate.scope, reader)).some(
+      (m) =>
+        m.ts === ctx.supersedesTs &&
+        m.content === redactSecrets(candidate.content),
+    );
+
   if (
     (candidate.type === "learning" || candidate.type === "blocker") &&
     symptomRuleEnabled() &&
-    !/^when\b[^\n]{0,160}:/i.test(candidate.content.replace(/^[\s\uFEFF]+/, ""))
+    !/^when\b[^\n]{0,160}:/i.test(
+      candidate.content.replace(/^[\s\uFEFF]+/, ""),
+    ) &&
+    !repair
   ) {
-    // New-vs-legacy distinction: a rewrite that carries the
-    // supersede target's content byte-identical is a metadata repair, not a
-    // new lesson. retagQuarantinedRows and metadata-only memory_update on a
-    // legacy row re-submit unchanged prose — blocking them would stall
-    // quarantine repair forever and make legacy rows uneditable. New prose
-    // against a supersedesTs is still a new lesson and still blocked.
-    const repair =
-      ctx.supersedesTs !== undefined &&
-      (await loadScope(candidate.scope, reader)).some(
-        (m) =>
-          m.ts === ctx.supersedesTs &&
-          m.content === redactSecrets(candidate.content),
+    await recBlocked(4, "symptom_missing", [`type=${candidate.type}`], chain);
+    return {
+      action: "blocked",
+      reason: "symptom_missing",
+      chain,
+      hint: 'learning/blocker rows must open with the observable trigger: "When <symptom>: <fact>" (#419). Name the failing command, the error text, or the wrong number — the trigger clause must stay under 160 characters — or write the row as context/decision if it is not trigger-keyed.',
+    };
+  }
+
+  // Order-shape enforcement: auto-captured rows record what was
+  // observed, not what to do. The measured failure is the whole argument —
+  // one order-shaped row was obeyed by thirteen consecutive runs to zero
+  // fixes, where observation-shaped rows went 8/10
+  // (docs/what-this-proved.md). The companion prompt rule is pending on an
+  // unmerged branch; the gate decides storage either way. Provenance-scoped
+  // on purpose:
+  // only rows carrying AUTO_CAPTURE_TAG face the predicate — a manual writer
+  // stays unenforced unless it claims the tag itself, and a user-guided row
+  // is exempt because the user stated the rule, and directives are what
+  // humans write on purpose. The patterns are narrow subject-keyed shapes,
+  // not mood matching: observations carry modals about the code all the
+  // time.
+  // Rephrased verdicts outside the patterns still store — the append-only
+  // bank in test/gate/gate-order.test.ts is the ratchet, grown from real
+  // auto_capture_blocked evidence. OPENCODE_MEMORY_ORDER=off is the escape
+  // hatch, global like every flag here.
+  if (
+    orderRuleEnabled() &&
+    candidate.tags?.includes(AUTO_CAPTURE_TAG) === true &&
+    candidate.tags?.includes(USER_GUIDED_TAG) !== true
+  ) {
+    const shape = orderShapeOf(candidate.content);
+    if (shape !== null && !repair) {
+      await recBlocked(
+        4,
+        "auto_capture_order",
+        [`type=${candidate.type}`, `pattern=${shape}`],
+        chain,
       );
-    if (!repair) {
-      await recBlocked(4, "symptom_missing", [`type=${candidate.type}`], chain);
       return {
         action: "blocked",
-        reason: "symptom_missing",
+        reason: "auto_capture_order",
         chain,
-        hint: 'learning/blocker rows must open with the observable trigger: "When <symptom>: <fact>" (#419). Name the failing command, the error text, or the wrong number — the trigger clause must stay under 160 characters — or write the row as context/decision if it is not trigger-keyed.',
+        hint: "Auto-capture rows record what was observed, not what to do (#679): drop the verdict about how to fix or scope the work, and name the failing input, the error text, or the wrong number instead. If the user actually stated this rule, its guided provenance was stripped upstream (the mined text held no user turn) and cannot be re-attested at the gate — capture it in a pass that sees the user turn, or store it by hand as a preference.",
       };
     }
   }

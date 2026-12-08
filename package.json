@@ -1,20 +1,20 @@
 {
   "name": "opencode-self-improvement",
-  "version": "0.42.8",
+  "version": "0.46.3",
   "description": "Durable memory for opencode: remember facts, decisions, and commands across sessions, plus a one-command per-repo setup (/repo-init).",
   "main": "index.ts",
   "exports": {
     ".": "./index.ts",
     "./host": "./src/host/index.ts",
     "./status": "./src/status/index.ts",
-    "./tui": "./src/adapters/opencode/tui/panel.tsx",
-    "./oh-my-pi": "./src/adapters/oh-my-pi/extension.ts",
+    "./tui": "./tui.ts",
+    "./oh-my-pi": "./oh-my-pi.ts",
     "./pi": "./src/adapters/pi/extension.ts"
   },
   "omp": {
     "description": "Shared memory, context, native commands, and automatic turn-end and compaction capture.",
     "extensions": [
-      "./src/adapters/oh-my-pi/extension.ts"
+      "./oh-my-pi.ts"
     ]
   },
   "module": "index.ts",
@@ -43,11 +43,13 @@
   "files": [
     "index.ts",
     "tui.ts",
+    "oh-my-pi.ts",
     "tsconfig.json",
     "src",
     "command",
     "vendor",
     "docs",
+    "SECURITY.md",
     "README.md",
     "README.oh-my-pi.md",
     "LICENSE",
@@ -89,6 +91,7 @@
     "bench:availability": "bun bench/runners/availability-policy-compare.ts",
     "bench:availability-replay": "bun bench/runners/availability-store-replay.ts",
     "bench:dedup": "bun bench/runners/dedup-live-replay.ts",
+    "bench:reconcile": "bun bench/runners/reconcile-audit.ts",
     "sweep:test": "bun scripts/test-sweep.ts",
     "memory-view": "bun run src/viewer/server.ts",
     "format": "biome format --write",
@@ -96,7 +99,8 @@
     "lint": "biome lint && bun run format:check",
     "lint:comments": "bun scripts/comment-lint.ts",
     "test:pi": "bun x tsc --noEmit -p integration/pi/tsconfig.json && bun test ./integration/pi/ --timeout=240000",
-    "test:store-lock": "bun test ./integration/pi/store-lock-cross-runtime.test.ts --timeout=120000"
+    "test:store-lock": "bun test ./integration/pi/store-lock-cross-runtime.test.ts --timeout=120000",
+    "test:bun-floor": "bun test ./test/host/bun-floor-entry.test.ts --timeout=20000"
   },
   "dependencies": {
     "@babel/parser": "7.29.9",

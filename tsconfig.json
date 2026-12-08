@@ -13,5 +13,5 @@
     "jsx": "preserve",
     "jsxImportSource": "@opentui/solid"
   },
-  "include": ["index.ts", "src", "test", "bench", "e2e", "scripts"]
+  "include": ["index.ts", "oh-my-pi.ts", "tui.ts", "src", "test", "bench", "e2e", "scripts"]
 }

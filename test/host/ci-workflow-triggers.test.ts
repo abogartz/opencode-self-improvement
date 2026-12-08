@@ -130,11 +130,13 @@ test("the job list is the one a pull request has today", () => {
     .map((j) => j.name)
     .sort();
   expect(names).toEqual([
+    "bun-floor",
     "coverage",
     "lint",
     "oh-my-pi",
     "pi",
     "smoke",
+    "smoke-latest",
     "smoke-stable",
     "test",
     "test-windows",

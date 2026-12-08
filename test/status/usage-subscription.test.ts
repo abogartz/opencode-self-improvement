@@ -42,6 +42,7 @@ async function rejectedSubscription(abort: boolean) {
         flushStatus: async () => {},
         pullScope: PULL_SHIPPED,
         getCompactCapture: () => undefined,
+        getTurnCapture: () => undefined,
       },
     );
     if (abort) await controller.dispose();

@@ -157,9 +157,10 @@ identity, context, capture, usage and disposal obligations.
 - `verifyCaptureLifetime(lifetime)` checks a host's lifetime declaration against
   its `verify()` probe.
   `reportCaptureDisabled(harness)` records a failed probe without its raw error.
-- `reportCaptureSkipped(harness, sessionID, reason)` reports queue refusals with
-  attribution. Reasons are restricted to `host_shutdown`, `capture_unavailable`
-  and `queue_full`; this is not a general-purpose telemetry writer.
+- `reportCaptureSkipped(harness, sessionID, reason)` reports capture losses
+  with attribution. Reasons are restricted to `host_shutdown`,
+  `capture_unavailable`, `queue_full` and `binding_unavailable`; this is not a
+  general-purpose telemetry writer.
 
 In-process adapters run as trusted code with the host process's filesystem
 access. The API version check detects contract mismatches; it is not a sandbox.
