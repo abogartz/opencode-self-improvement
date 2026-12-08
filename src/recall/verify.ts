@@ -14,7 +14,7 @@
 //   2. cost-gated — a bounded timeout; an overrun or a missing script fails
 //      OPEN (the row renders plain), never fail-shut on injection.
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { allowCertExec, memoryRoot } from "../core/config/paths.ts";
 import { CODE_CHECKED_TAG } from "../core/tags.ts";
@@ -59,9 +59,10 @@ function confineCertificate(verify: string): string | null {
 
 /**
  * Run one row's certificate against `repoDir`. Returns null (fail open) when
- * the script is missing, unreadable, or overran its cost gate — those are
- * infrastructure failures, not drift, and must not poison injection. A clean
- * exit is VERIFIED; a non-zero exit is STALE with the script's own message.
+ * the script is missing, unreadable, not a regular file, or overran its cost
+ * gate — those are infrastructure failures, not drift, and must not poison
+ * injection. A clean exit is VERIFIED; a non-zero exit is STALE with the
+ * script's own message.
  */
 export function runCertificate(
   verify: string,
@@ -74,6 +75,15 @@ export function runCertificate(
 
   const certPath = confineCertificate(verify);
   if (!certPath) return null;
+  // A certificate that is not a regular file (a directory, say) is an
+  // infrastructure failure, not drift: `sh <dir>` exits 126 with empty stdout,
+  // which would otherwise read as "the certificate answering" and render a
+  // false STALE with "(no output)". Fail open, like a missing script.
+  try {
+    if (!statSync(certPath).isFile()) return null;
+  } catch {
+    return null;
+  }
   try {
     const out = execFileSync("sh", [certPath], {
       encoding: "utf-8",
@@ -133,19 +143,24 @@ export function isVerifiedRender(
  * Run each row's certificate against `repoDir` and return the rows to render in
  * place of the originals. A passing row carries the code-checked tag (so the
  * `[code-checked]` marker vouches for it) plus the certificate's on-disk path;
- * a failing row is swapped for a flagged STALE line. Rows without `verify`, a
- * missing repoDir, or an infrastructure failure (missing script, overrun) are
- * absent from the map — the caller renders them plain (fail open, never
- * fail-shut on delivery). `baseOf` supplies the row to upgrade when an earlier
- * surface (the contradiction check) already rewrote it; it defaults to the row
- * itself.
+ * a failing row is swapped for a flagged STALE line. Rows without `verify`, or
+ * a missing repoDir, are absent from the map. An infrastructure failure
+ * (missing script, refusal, overrun, or a certificate that is not a regular
+ * file) fails open: a row that carries CODE_CHECKED_TAG is returned with the
+ * tag stripped — capture writes that tag on numeric agreement with the tree,
+ * with no certificate run, and the marker may only ever mean "this render's
+ * certificate passed" — and any other row is absent. Either way the caller
+ * renders it plain (fail open, never fail-shut on delivery). `baseOf` supplies
+ * the row to upgrade when an earlier surface (the contradiction check) already
+ * rewrote it; it defaults to the row itself.
  *
  * Shared by EVERY model-facing render path — injection (selectRelevant), the
- * memory_recall tool, and the contextual pull — so a verified row is vouched for
- * no matter which channel delivers it. The first cut wired this into injection
- * only; run7-verify then watched recall and pull render the same rows as
- * `[unverified]`, because the model consumed the verified tier through those two
- * channels and neither reached the certificate step.
+ * memory_recall tool, the contextual pull, the compaction anchor, and the
+ * frontier — so a verified row is vouched for no matter which channel delivers
+ * it. The first cut wired this into injection only; run7-verify then watched
+ * recall and pull render the same rows as `[unverified]`, because the model
+ * consumed the verified tier through those two channels and neither reached
+ * the certificate step.
  */
 export function certificatesFor(
   rows: readonly Memory[],
@@ -156,9 +171,24 @@ export function certificatesFor(
   if (!repoDir) return out;
   for (const m of rows) {
     if (!m.verify) continue;
-    const v = runCertificate(m.verify, repoDir);
-    if (!v) continue;
     const base = baseOf ? baseOf(m) : m;
+    const v = runCertificate(m.verify, repoDir);
+    if (!v) {
+      // Fail open: the certificate never answered, so nothing in this render
+      // vouched for the row. An inherited CODE_CHECKED_TAG must not ride: the
+      // [code-checked] marker would vouch while no certificate passed, and the
+      // channels' caveat (which requires a pass) would decline to ride beside
+      // it. Strip it exactly as the stale branch does. Only rows that actually
+      // carry the tag enter the map, so a stripped row never widens the
+      // caveat-fit header for rows that will render unverified.
+      if ((base.tags ?? []).includes(CODE_CHECKED_TAG)) {
+        out.set(m, {
+          ...base,
+          tags: (base.tags ?? []).filter((t) => t !== CODE_CHECKED_TAG),
+        });
+      }
+      continue;
+    }
     out.set(
       m,
       v.stale
