@@ -65,9 +65,10 @@ Your agent's memory is an amplifier. With rows that read like notes, it amplifie
 model already does well: the same fix, several times faster, and the knowledge survives
 from run to run. With rows that read like orders, it amplifies the first wrong conclusion
 the agent ever writes, and thirteen runs is how long that takes to become a wall. The
-plugin now writes notes by default. If you write your own rows by hand with the remember
-tool, write them the same way: state what you observed, and leave the conclusion to the
-reader.
+plugin now writes notes by default: since #679 the shape is decided at the write gate,
+not only prompted — an auto-captured row that reads as an order is refused at the
+boundary. If you write your own rows by hand with the remember tool, write them the same
+way: state what you observed, and leave the conclusion to the reader.
 
 ## What this does not prove
 

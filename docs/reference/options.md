@@ -1,6 +1,6 @@
 # Options and environment variables
 
-Every knob, in one place — the general option surface. The three flags that
+Every knob, in one place — the general option surface. The four flags that
 encode a measured finding rather than a preference are documented separately
 in [Research flags](flags.md). The README keeps the ones you are likely to
 set; this file is the complete reference, including what an invalid value
@@ -93,4 +93,4 @@ getting to buy reach it could have had for free.
 | `OPENCODE_VIEWER_PORT` | Admin editor port (default `8787`). |
 | `OPENCODE_VIEWER_ALLOWED_HOSTS` | Comma-separated hosts beyond loopback. Any non-loopback hostname also requires token authentication, even when the bind address is loopback. See [Browser editor](surfaces.md#browser-editor). |
 
-`OPENCODE_MEMORY_DEDUP`, `OPENCODE_MEMORY_SYMPTOM` and `OPENCODE_MEMORY_QUERY_GATE` are documented separately in [docs/reference/flags.md](flags.md): they switch behaviour that a measurement decided, so the evidence behind each one matters more than the default.
+`OPENCODE_MEMORY_DEDUP`, `OPENCODE_MEMORY_SYMPTOM`, `OPENCODE_MEMORY_QUERY_GATE` and `OPENCODE_MEMORY_ORDER` are documented separately in [docs/reference/flags.md](flags.md): they switch behaviour that a measurement decided, so the evidence behind each one matters more than the default.
