@@ -50,6 +50,14 @@ export interface VerifyVerdict {
   stale: boolean;
   /** The certificate's stdout/stderr, trimmed — what the STALE line quotes. */
   output: string;
+  /**
+   * The certificate's confined absolute on-disk path — the path the engine
+   * actually ran. Rendered references (the verified suffix, the STALE line)
+   * quote this, never the raw store-relative `verify` value: a rendered row
+   * is read from the host project's working directory, where a
+   * store-relative path resolves to nothing.
+   */
+  path: string;
 }
 
 /** Per-script wall-clock ceiling. Overrun => fail open, like the cost gate. */
@@ -198,6 +206,7 @@ function executeCertificateContent(
   content: Buffer,
   repoDir: string,
   timeoutMs: number,
+  certPath: string,
 ): { verdict: VerifyVerdict | null; spentMs: number } {
   // Operator opt-in gate, read from the plugin process's environment per
   // call. Every execution path passes through here — the single-row runner
@@ -239,7 +248,11 @@ function executeCertificateContent(
       if (typeof r.status === "number" && r.status !== 0) {
         if (out === null) return { verdict: null, spentMs };
         return {
-          verdict: { stale: true, output: out.toString("utf-8").trim() },
+          verdict: {
+            stale: true,
+            output: out.toString("utf-8").trim(),
+            path: certPath,
+          },
           spentMs,
         };
       }
@@ -248,7 +261,11 @@ function executeCertificateContent(
         // the cap fails open, as the pipe shape's maxBuffer overflow did.
         if (out === null) return { verdict: null, spentMs };
         return {
-          verdict: { stale: false, output: out.toString("utf-8").trim() },
+          verdict: {
+            stale: false,
+            output: out.toString("utf-8").trim(),
+            path: certPath,
+          },
           spentMs,
         };
       }
@@ -281,16 +298,18 @@ export function runCertificate(
   repoDir: string,
 ): VerifyVerdict | null {
   const confined = confineCertificate(verify);
-  const content = confined ? readCertificateContent(confined) : null;
+  if (!confined) return null;
+  const content = readCertificateContent(confined);
   if (!content) return null;
-  return executeCertificateContent(content, repoDir, COST_GATE_MS).verdict;
+  return executeCertificateContent(content, repoDir, COST_GATE_MS, confined)
+    .verdict;
 }
 
 /** The flagged object a failed certificate renders in place of the prose. */
 export function staleLine(m: Memory, v: VerifyVerdict): string {
   return (
     `STALE (premise certificate failed). Memory: ${m.content} — ` +
-    `certificate \`${m.verify}\` reports: ${v.output || "(no output)"}. ` +
+    `certificate \`${v.path}\` reports: ${v.output || "(no output)"}. ` +
     `Action: the environment drifted since this was captured; re-verify against the current code before trusting it.`
   );
 }
@@ -352,15 +371,15 @@ export function certificatesFor(
   let spent = 0;
   for (const m of rows) {
     if (!m.verify) continue;
+    const confined = confineCertificate(m.verify);
     let v: VerifyVerdict | null;
     const remaining = budgetMs - spent;
     if (remaining <= 0) {
       // Aggregate budget spent: the row renders plain, fail open.
       v = null;
     } else {
-      const confined = confineCertificate(m.verify);
       const content = confined ? readCertificateContent(confined) : null;
-      if (!content) {
+      if (!content || !confined) {
         v = null;
       } else {
         const key = createHash("sha256").update(content).digest("hex");
@@ -371,6 +390,7 @@ export function certificatesFor(
             content,
             repoDir,
             Math.min(COST_GATE_MS, remaining),
+            confined,
           );
           v = run.verdict;
           spent += run.spentMs;
@@ -379,10 +399,13 @@ export function certificatesFor(
       }
     }
     if (!v) continue;
+    // The memo keys on content, so a twin row's verdict can carry a twin's
+    // path; the render quotes THIS row's confined path, never the memo's.
+    const rv = { ...v, path: confined ?? v.path };
     const base = baseOf ? baseOf(m) : m;
     out.set(
       m,
-      v.stale
+      rv.stale
         ? {
             ...base,
             // A failed certificate must not inherit CODE_CHECKED_TAG. Capture
@@ -392,7 +415,7 @@ export function certificatesFor(
             // beside a "rely on it" caveat. The tag may only ever mean "this
             // render's certificate passed", so the stale branch strips it.
             tags: (base.tags ?? []).filter((t) => t !== CODE_CHECKED_TAG),
-            content: staleLine(m, v),
+            content: staleLine(m, rv),
           }
         : {
             ...base,
@@ -400,7 +423,7 @@ export function certificatesFor(
             // #4: surface the certificate's on-disk path so a model that
             // insists on checking runs the (seconds) script instead of
             // re-deriving the fact from scratch.
-            content: `${base.content} [premise certificate: ${m.verify} — if you must re-verify, run this script rather than re-deriving]`,
+            content: `${base.content} [premise certificate: ${rv.path} — if you must re-verify, run this script rather than re-deriving]`,
           },
     );
   }

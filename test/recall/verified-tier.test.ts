@@ -17,6 +17,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -135,7 +136,11 @@ describe("runCertificate — outcomes", () => {
   test("a clean exit is VERIFIED with the script's own output", () => {
     seedCerts();
     const v = runCertificate(PASS, repo);
-    expect(v).toEqual({ stale: false, output: "premise holds" });
+    expect(v).toEqual({
+      stale: false,
+      output: "premise holds",
+      path: realpathSync(join(memoryRoot(), PASS)),
+    });
   });
 
   test("a non-zero exit is STALE, quoting what the script said", () => {
@@ -240,6 +245,18 @@ describe("injection channel (selectRelevant)", () => {
     expect(block).not.toContain("STALE");
     expect(block).not.toContain("premise certificate:");
     expect(block).not.toContain(VOUCH);
+  });
+
+  test("the verified suffix points at the certificate's absolute on-disk path", async () => {
+    seedCerts();
+    const block = await inject(row({ verify: PASS, tags: [AUTO_CAPTURE_TAG] }));
+    expect(block).toContain(join(realpathSync(memoryRoot()), PASS));
+  });
+
+  test("the STALE line quotes the certificate's absolute on-disk path", async () => {
+    seedCerts();
+    const block = await inject(row({ verify: FAIL, tags: [AUTO_CAPTURE_TAG] }));
+    expect(block).toContain(join(realpathSync(memoryRoot()), FAIL));
   });
 });
 
@@ -429,7 +446,11 @@ describe("producer — catalog: numeric-claim (the writer's source)", () => {
       { receipt: true },
     );
     expect(line).toContain("verify=");
-    expect(runCertificate(name!, repo)).toEqual({ stale: false, output: "" });
+    expect(runCertificate(name!, repo)).toEqual({
+      stale: false,
+      output: "",
+      path: realpathSync(join(memoryRoot(), name!)),
+    });
     // drift: the literal changes
     seedRepoConst("9999");
     expect(runCertificate(name!, repo)?.stale).toBe(true);
@@ -492,6 +513,7 @@ describe("open-time integrity (R7)", () => {
     expect(runCertificate("alias.sh", repo)).toEqual({
       stale: false,
       output: "premise holds",
+      path: realpathSync(join(memoryRoot(), PASS)),
     });
   });
 
@@ -543,7 +565,11 @@ describe("backgrounded children (file-backed stdio)", () => {
     const v = runCertificate("bg.sh", repo);
     const elapsed = Date.now() - t0;
     expect(elapsed).toBeLessThan(2000);
-    expect(v).toEqual({ stale: false, output: "premise holds" });
+    expect(v).toEqual({
+      stale: false,
+      output: "premise holds",
+      path: realpathSync(join(memoryRoot(), "bg.sh")),
+    });
     // The vouch end to end: the rendered row carries the certificate tag.
     const m = row({ verify: "bg.sh" });
     const rendered = certificatesFor([m], repo);
