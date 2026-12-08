@@ -820,14 +820,11 @@ describe("epoch freeze (cache-safe injection)", () => {
     "redacted successor",
     "frontier",
     "budget",
-    "non-riding predecessor",
   ] as const)(
     "%s correction still refreshes the next request",
     async (mode) => {
       const old =
-        mode === "non-riding predecessor"
-          ? "The local warehouse catalog labels are printed on cardstock."
-          : "The widget deployment uses the blue release lane for staging.";
+        "The widget deployment uses the blue release lane for staging.";
       const correction =
         "The widget deployment uses the green release lane for staging." +
         (mode === "budget"
@@ -845,8 +842,7 @@ describe("epoch freeze (cache-safe injection)", () => {
       });
       const loaded = await loadPlugin(liveRoot);
       const before = await deliveredBlock(loaded, sid, prompt);
-      if (mode === "non-riding predecessor") expect(before).not.toContain(old);
-      else expect(before).toContain(old);
+      expect(before).toContain(old);
       const successor = await updateDeployment(
         loaded,
         mode === "foreign" ? "ses-other-writer" : sid,
@@ -867,6 +863,80 @@ describe("epoch freeze (cache-safe injection)", () => {
       ]);
     },
   );
+
+  test("non-riding predecessor correction is absorbed; a fresh session sees it", async () => {
+    // The cache-bust fix: a session's own retirement of a row that was NOT
+    // riding (never in the relevance block) is absorbed. The frozen bytes keep
+    // riding, because the correction is information the session already has in
+    // its transcript — superseding a non-riding open/settled row no longer
+    // moves the epoch. This is the D-session case (an open frontier question
+    // retired mid-run) that used to bust the full prompt cache.
+    const old = "The local warehouse catalog labels are printed on cardstock.";
+    const correction =
+      "The widget deployment uses the green release lane for staging.";
+    const prompt =
+      "Which release lane does the widget deployment use for staging?";
+    const sid = "ses-update-nonriding";
+    const originalTs = seed("pattern", "deploy", old);
+    const loaded = await loadPlugin(liveRoot);
+    const before = await deliveredBlock(loaded, sid, prompt);
+    expect(before).not.toContain(old); // non-riding: never entered the block
+    const frozen = await deliveredSystem(loaded, sid);
+    await updateDeployment(loaded, sid, originalTs, correction);
+    // The session's own supersession does not bust: delivered bytes are frozen.
+    expect(await deliveredSystem(loaded, sid)).toBe(frozen);
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
+    // A fresh session builds from the current store: it sees the correction
+    // and not the retired row — the correction compounds at the next session.
+    const fresh = await deliveredBlock(
+      loaded,
+      "ses-update-nonriding-fresh",
+      prompt,
+    );
+    expect(fresh).toContain(correction);
+    expect(fresh).not.toContain(old);
+  });
+
+  test("a chained own-update is absorbed; a fresh session sees the final refinement", async () => {
+    // Absorption checked the DIRECT successor only, so a session that
+    // refined a row it had just refined (A -> B -> C) moved the epoch on
+    // the second update: B is superseded, absent from `extra`, and A's
+    // chain no longer ended at an own row. The walk resolves the chain —
+    // every link is a post-freeze row the session itself wrote, ending at
+    // C, which the session kept. Own-updates fire no recompute, one step
+    // or two.
+    const old = "The local warehouse catalog labels are printed on cardstock.";
+    const refined =
+      "The widget deployment uses the green release lane for staging.";
+    const final =
+      "The widget deployment uses the green release lane for staging builds.";
+    const prompt =
+      "Which release lane does the widget deployment use for staging?";
+    const sid = "ses-update-chain";
+    const originalTs = seed("pattern", "deploy", old);
+    const loaded = await loadPlugin(liveRoot);
+    const before = await deliveredBlock(loaded, sid, prompt);
+    expect(before).not.toContain(old); // non-riding: never entered the block
+    const frozen = await deliveredSystem(loaded, sid);
+    const b = await updateDeployment(loaded, sid, originalTs, refined);
+    expect(await deliveredSystem(loaded, sid)).toBe(frozen);
+    await updateDeployment(loaded, sid, b, final);
+    // The second own-update absorbs too: the chain from the frozen row ends
+    // at the session's own kept row, not at the superseded middle one.
+    expect(await deliveredSystem(loaded, sid)).toBe(frozen);
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
+    // A fresh session builds from the current store: the final refinement,
+    // with both retired rows gone — the correction compounds at the next
+    // session.
+    const fresh = await deliveredBlock(
+      loaded,
+      "ses-update-chain-fresh",
+      prompt,
+    );
+    expect(fresh).toContain(final);
+    expect(fresh).not.toContain(old);
+    expect(fresh).not.toContain(refined);
+  });
 
   test("retiring a riding row without a verified replacement still busts", async () => {
     seed("pattern", "build", "Run the build with make all from the repo root.");

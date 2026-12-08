@@ -176,6 +176,53 @@ describe("Pi native normalization", () => {
     ).toBe(44);
   });
 
+  test("a cadence option is validated like the boolean options", async () => {
+    const file = `${store.memoryDir}/pi.json`;
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: true }));
+    expect(() =>
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" }),
+    ).toThrow("captureEveryNTurns must be a non-negative integer");
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: "abc" }));
+    expect(() =>
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" }),
+    ).toThrow("captureEveryNTurns must be a non-negative integer");
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: -1 }));
+    expect(() =>
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" }),
+    ).toThrow("captureEveryNTurns must be a non-negative integer");
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: 5 }));
+    expect(
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" })
+        .captureEveryNTurns,
+    ).toBe(5);
+    // 0 is the documented off switch (docs/reference/options.md): it passes
+    // the config layer untouched, in number and string form, and the shared
+    // parse (src/runtime/capture.ts) is what turns the trigger off with it.
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: 0 }));
+    expect(
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" })
+        .captureEveryNTurns,
+    ).toBe(0);
+    await Bun.write(file, JSON.stringify({ captureEveryNTurns: "0" }));
+    expect(
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" })
+        .captureEveryNTurns,
+    ).toBe("0");
+    // Absent stays absent at the config layer: the shared parse
+    // (src/runtime/capture.ts) defaults it on at 5, so every adapter
+    // gets the same default.
+    await Bun.write(file, JSON.stringify({}));
+    expect(
+      memoryOptions({}, { name: "pi", configEnv: "OSI_TEST_PI_CONFIG" })
+        .captureEveryNTurns,
+    ).toBeUndefined();
+    // Leave the file as the configuration test above left it.
+    await Bun.write(
+      file,
+      JSON.stringify({ autoCapture: false, injectBudget: 33 }),
+    );
+  });
+
   test("native find participates in the shared search evidence contract", async () => {
     const d = await piRuntimeDriver({
       directory: store.root,
@@ -195,5 +242,71 @@ describe("Pi native normalization", () => {
     } finally {
       await d.close();
     }
+  });
+});
+
+describe("Pi capture cadence", () => {
+  const captureEveryNTurns = 5;
+
+  test("replayed cumulative usage cannot start a capture", async () => {
+    const d = await piRuntimeDriver({
+      directory: store.root,
+      options: { autoCapture: true, captureEveryNTurns },
+    });
+    try {
+      for (let i = 0; i < captureEveryNTurns; i++) {
+        await d.emit("usage", {
+          sessionID: "cadence-replay",
+          input: 20,
+          read: 0,
+          write: 0,
+          output: 10,
+        });
+      }
+    } finally {
+      await d.close();
+    }
+    expect(readEvidenceLog().filter((row) => row.trigger === "turn")).toEqual(
+      [],
+    );
+  });
+
+  test("the fifth completed request captures with Pi's bound transcript", async () => {
+    const d = await piRuntimeDriver({
+      directory: store.root,
+      options: { autoCapture: true, captureEveryNTurns },
+    });
+    const sid = "cadence-bound";
+    d.transcripts.set(sid, [
+      {
+        role: "user",
+        text: "Remember that the nightly archive job keeps fourteen days of tarballs. We finished reviewing the archive and importer configuration, checked the deployment procedure, and confirmed that this operational constraint should be retained for future maintenance sessions.",
+      },
+    ]);
+    try {
+      for (let completed = 1; completed <= captureEveryNTurns; completed++) {
+        d.setCompletedRequests(sid, completed);
+        await d.turnEnd(sid);
+        if (completed < captureEveryNTurns) {
+          expect(readEvidenceLog().some((row) => row.trigger === "turn")).toBe(
+            false,
+          );
+        }
+      }
+    } finally {
+      await d.close();
+    }
+
+    const finished = readEvidenceLog().filter(
+      (row) => row.ev === "auto_capture_finish",
+    );
+    expect(
+      finished.some(
+        (row) => row.trigger === "idle" && row.reason === "completed",
+      ),
+    ).toBe(true);
+    expect(
+      finished.filter((row) => row.trigger === "turn").map((row) => row.reason),
+    ).toEqual(["completed"]);
   });
 });

@@ -330,14 +330,13 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
     await loaded.cleanup();
   });
 
-  // The four pins below carry a first closed span that is prose, not JSON:
-  // a bracketed preamble (`Draft [analysis].`) or a Markdown link parks a
-  // decoy array in front of the real answer, so the scanner finds a span
-  // while the decoder never produces one. A label built on span closure —
-  // the predicate this fix removed — would read all four as `empty`; the
-  // label built on the decoder's verdict reads all four as `unparsed`.
-  // Read together with the `[]` and candidates pins, no re-introduction of
-  // a span predicate can turn `unparsed` back into `empty` silently.
+  // The four pins below park a decoy span in front of the real answer: a
+  // bracketed preamble (`Draft [analysis].`) or a Markdown link closes a
+  // span that is prose, not JSON. The label is built on the decoder's walk
+  // verdict, not on span closure: a complete array behind the decoy decodes
+  // and its rows store, while a truncated reply has no decodable span and
+  // stays `unparsed`. Read together with the `[]` and candidates pins, no
+  // re-introduction of a span predicate can move an outcome silently.
   test("a truncated response behind a bracketed preamble records unparsed", async () => {
     const loaded = await loadCapturePlugin({
       autoCapture: true,
@@ -365,15 +364,24 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
     await loaded.cleanup();
   });
 
-  test("a complete array behind a bracketed preamble records unparsed", async () => {
-    // The selected span is `[analysis]`, which never decodes — so even
-    // though an array follows and closes, the reply has no decoder's
-    // "answered" stamp. The rows the decoy costs are the pre-existing
-    // extraction remainder; what this pin owns is the honest label.
+  test("a complete array behind a bracketed preamble stores its rows", async () => {
+    // The walk skips the decoy `[analysis]` and the verdict comes from the
+    // array that parses: rows behind a prose preamble are the answer, so
+    // the receipt says candidates and the row lands. The in-session read
+    // is what grounds the write gate.
     const loaded = await loadCapturePlugin({
       autoCapture: true,
       captureModel: "fake/model",
     });
+    await loaded["tool.execute.after"](
+      {
+        tool: "read",
+        sessionID: "ses-preamb-complete",
+        callID: "C1",
+        args: { filePath: "x.ts" },
+      },
+      { title: "read", output: "content", metadata: {} },
+    );
     loaded.capture.context.messages = [
       { role: "user", content: "x".repeat(300) },
     ];
@@ -400,7 +408,13 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
       evidence().find(
         (l) => l.ev === "capture_lag" && l.session === "ses-preamb-complete",
       )?.outcome,
-    ).toBe("unparsed");
+    ).toBe("candidates");
+    const rows = await loadAll();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.content).toBe(
+      "OpenCode 2.x session idle events carry their session identifier under data.",
+    );
+    expect(rows[0]?.tags).toContain("auto-capture");
     await loaded.cleanup();
   });
 
@@ -431,13 +445,23 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
     await loaded.cleanup();
   });
 
-  test("a complete array behind a Markdown-link prefix records unparsed", async () => {
-    // `[notes]` is the selected span and it is not JSON; closure without
-    // a decode is not an answer, whatever closed after it.
+  test("a complete array behind a Markdown-link prefix stores its rows", async () => {
+    // `[notes]` closes and is not JSON, so the walk skips it; the array
+    // after the link parses, its row stores, and the receipt says so. The
+    // in-session read is what grounds the write gate.
     const loaded = await loadCapturePlugin({
       autoCapture: true,
       captureModel: "fake/model",
     });
+    await loaded["tool.execute.after"](
+      {
+        tool: "read",
+        sessionID: "ses-mlink-complete",
+        callID: "C1",
+        args: { filePath: "x.ts" },
+      },
+      { title: "read", output: "content", metadata: {} },
+    );
     loaded.capture.context.messages = [
       { role: "user", content: "x".repeat(300) },
     ];
@@ -463,6 +487,49 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
     expect(
       evidence().find(
         (l) => l.ev === "capture_lag" && l.session === "ses-mlink-complete",
+      )?.outcome,
+    ).toBe("candidates");
+    const rows = await loadAll();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.content).toBe(
+      "OpenCode 2.x session idle events carry their session identifier under data.",
+    );
+    expect(rows[0]?.tags).toContain("auto-capture");
+    await loaded.cleanup();
+  });
+
+  test("a payload behind 17 decoy spans exhausts the walk budget and records unparsed", async () => {
+    // The budget is the walk's bound on a hostile reply: at most 16 balanced
+    // spans are tried, so a payload parked behind 17 decoys is never reached.
+    // The loss stays visible: no span within the budget decoded, so the
+    // label says unparsed rather than an honest empty.
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response = `${"[x] ".repeat(17)}${JSON.stringify([
+      {
+        type: "learning",
+        scope: "capture",
+        content:
+          "OpenCode 2.x session idle events carry their session identifier under data.",
+      },
+    ])}`;
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-budget-exhausted" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-budget-exhausted",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-budget-exhausted",
       )?.outcome,
     ).toBe("unparsed");
     await loaded.cleanup();

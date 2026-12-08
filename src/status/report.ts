@@ -162,7 +162,7 @@ export function attributionLines(p: StatusPayload): string[] {
 }
 
 /**
- * One rendering per host-queue loss code, keyed by the shared
+ * One rendering per capture-loss code, keyed by the shared
  * `CaptureDropReason` union so a new code without a line is a type error —
  * the enumeration test repeats the check at runtime. Keying by event as well
  * as code is load-bearing: `host_shutdown` also means a cancelled request on
@@ -176,6 +176,8 @@ const CAPTURE_DROP_LINES: Record<CaptureDropReason, string> = {
     "capture_unavailable — no turn-end listener was attached yet, so a delivered turn was dropped before a pass began",
   queue_full:
     "queue_full — the capture queue was full, so a delivered turn was dropped before a pass began",
+  binding_unavailable:
+    "binding_unavailable — the turn's capture model could not be resolved, so the turn ran without capture",
 };
 
 /**
