@@ -1,6 +1,8 @@
 // The pre-push hook must not promise CI enforcement on a push:
-// ci.yml triggers on pull_request and workflow_dispatch only, so a direct
-// push with SKIP_GATE=1 runs no CI at all.
+// ci.yml runs CI on pull requests, on pushes to main, and on
+// workflow_dispatch. A direct push lands on a non-main branch (the ruleset
+// blocks direct pushes to main) and matches none of those, so a push with
+// SKIP_GATE=1 runs no CI at all.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
