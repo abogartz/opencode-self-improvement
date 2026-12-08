@@ -63,6 +63,7 @@ import { lagSince } from "../capture/lag.ts";
 import {
   advanceCaptureCursor,
   attestedGateFailures,
+  attestedFindings,
   captureCursor,
   captureSignalSince,
   deltaMessages,
@@ -70,7 +71,11 @@ import {
   prefixFingerprint,
   transcriptReplaced,
 } from "../capture/policy.ts";
-import { buildCapturePrompt } from "../capture/prompt.ts";
+import {
+  buildCapturePrompt,
+  MAX_FINDING_CITATION_CHARS,
+  MAX_FINDING_COMMAND_CHARS,
+} from "../capture/prompt.ts";
 import { sessionModel } from "../capture/session-model.ts";
 import {
   flattenTranscript,
@@ -596,6 +601,21 @@ export function configureAutoCapture(
             lessonSet.add(normWs(f.slice(sep + 3)).toLowerCase());
           }
         }
+        // Redact and flatten complete ledger fields before truncating them.
+        // The displayed observation is also the exact citation key.
+        const findings = attestedFindings(session(sid), cursor.turn).map(
+          ({ finding, arg }) => ({
+            observation: flattenMemoryText(redactSecrets(finding))
+              .trim()
+              .slice(0, MAX_FINDING_CITATION_CHARS)
+              .trimEnd(),
+            command: flattenMemoryText(redactSecrets(arg ?? ""))
+              .trim()
+              .slice(0, MAX_FINDING_COMMAND_CHARS)
+              .trimEnd(),
+          }),
+        );
+        const findingSet = new Set(findings.map((f) => f.observation));
         // Hoisted so its length can be billed below.
         // Redact the COMPLETE transcript, THEN apply the character budget
         //. Cropping first can start the window INSIDE a credential:
@@ -608,6 +628,7 @@ export function configureAutoCapture(
           redactSecrets(userProse).slice(-1500),
           knownRows,
           attested,
+          findings,
         );
         const promptChars = capturePrompt.length;
         // The receipt that a capture pass began, written SYNCHRONOUSLY at the
@@ -825,8 +846,16 @@ export function configureAutoCapture(
         // written — is untouched. Refusing every uncited blocker would delete
         // rows the store has always kept, and a provenance fix does not buy a
         // recall loss here.
+        //
+        // The findings gate extends the same contract to `finding` citations: a `learning` row
+        // that cites an attested finding is checked against the findings
+        // recorded from the tool ledger, with the same whole-field membership
+        // and the same monotone contract — a row without the field is
+        // untouched.
         let lessonsKept = 0;
         let lessonsRefused = 0;
+        let findingsKept = 0;
+        let findingsRefused = 0;
         // `availVerdicts` counts candidates the availability check matched;
         // `restatements` counts candidates refused because of it. Two numbers
         // because they answer different questions — one about the check, one
@@ -835,14 +864,24 @@ export function configureAutoCapture(
         let availVerdicts = 0;
         let restatements = 0;
         candidates = candidates.filter((c) => {
-          if (c.failure === undefined) return true;
-          const cite = normWs(c.failure).toLowerCase();
-          if (cite && lessonSet.has(cite)) {
-            lessonsKept++;
-            return true;
+          if (c.failure !== undefined) {
+            const cite = normWs(c.failure).toLowerCase();
+            if (cite && lessonSet.has(cite)) {
+              lessonsKept++;
+              return true;
+            }
+            lessonsRefused++;
+            return false;
           }
-          lessonsRefused++;
-          return false;
+          if (c.finding !== undefined) {
+            if (c.finding !== null && findingSet.has(c.finding)) {
+              findingsKept++;
+              return true;
+            }
+            findingsRefused++;
+            return false;
+          }
+          return true;
         });
         if (lessonsKept || lessonsRefused)
           await recordBestEffort(
@@ -853,6 +892,25 @@ export function configureAutoCapture(
               kept: lessonsKept,
               refused: lessonsRefused,
               attested: attested.length,
+              ...(modelTag ? { model: modelTag } : {}),
+            },
+            false,
+            sid,
+            captureGate.evidenceContext,
+          );
+        // The findings receipt mirrors auto_capture_lessons — attested
+        // is the size of the rendered block, kept/refused count the citation
+        // verdicts. A pass with no finding citations writes no line, exactly
+        // like the lessons line.
+        if (findingsKept || findingsRefused)
+          await recordBestEffort(
+            "auto_capture_findings",
+            {
+              session: sid,
+              trigger,
+              kept: findingsKept,
+              refused: findingsRefused,
+              attested: findings.length,
               ...(modelTag ? { model: modelTag } : {}),
             },
             false,

@@ -18,3 +18,4 @@ opening the file.
 | 0010 | [The store locks through `node:sqlite`; the engine loads on Node and on Bun](0010-node-store-lock-node-and-bun-runtimes.md) | accepted (2026-11) | —          | —             |
 | 0011 | [Order-shape enforcement at the write gate for auto-captured rows](0011-order-shape-at-the-write-gate.md) | accepted (2026-12) | —          | —             |
 | 0012 | [Deduplication at consolidation time](0012-consolidation-time-dedup.md) | accepted (2026-12) | — | — |
+| 0013 | [Attested findings: record-time extraction and the monotone citation gate](0013-attested-findings.md) | accepted (2026-12) | —          | —             |

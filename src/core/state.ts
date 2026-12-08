@@ -3,6 +3,18 @@
 // model. Reset between scenario runs with resetState().
 import { SESSION_CAP, SessionLru } from "./lru.ts";
 
+export interface Finding {
+  /** Exception type as printed, e.g. "TypeError". */
+  type: string;
+  /**
+   * Message run after the type, trimmed at record time. A finding needs a
+   * message with at least one alphanumeric character — the measured
+   * false-positive class is shell output quoting source (`except TypeError:`),
+   * whose message run is empty.
+   */
+  msg: string;
+}
+
 export interface ToolResult {
   call: string;
   tool: string;
@@ -16,6 +28,11 @@ export interface ToolResult {
   arg?: string;
   // Turn index (from markTurn) at the time of the call, for ordering.
   turn?: number;
+  // Empirical exception observations extracted AT RECORD TIME from the full
+  // redacted output, not from `summary` — the 80-char summary
+  // truncates traceback-shaped exceptions. Bounded per call (FINDINGS_PER_CALL)
+  // and per session (the findingsTotal budget, first-N-wins).
+  findings?: Finding[];
 }
 
 export interface FirstTap {
@@ -32,6 +49,11 @@ export interface SessionState {
   // recorded as they happen instead of being derived from the array.
   callsTotal: number;
   reDerives: number;
+  // Findings recorded for this session, lifetime — outlives the
+  // CALLS_CAP tail like callsTotal. First-N-wins budget: extraction stops
+  // once FINDINGS_SESSION_BUDGET is reached, so a pathological resident
+  // session cannot grow the findings ledger without bound.
+  findingsTotal: number;
   firstCallTs?: string;
   sawEngagement: boolean;
   sawGateCheck: boolean;
@@ -130,6 +152,7 @@ export function session(sid: string): SessionState {
       calls: [],
       callsTotal: 0,
       reDerives: 0,
+      findingsTotal: 0,
       sawEngagement: false,
       sawGateCheck: false,
       lastByTool: new Map(),

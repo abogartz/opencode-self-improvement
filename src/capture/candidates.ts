@@ -11,6 +11,7 @@ import {
   CAPTURE_KEYWORD_CAP,
   CAPTURE_KEYWORD_CHARS,
   type CaptureCandidate,
+  MAX_FINDING_CITATION_CHARS,
 } from "./prompt.ts";
 
 function cleanKeywords(value: unknown): string[] | undefined {
@@ -196,6 +197,16 @@ export function parseCandidatesDecoded(
                 : undefined;
             })()
           : undefined;
+      // Preserve malformed explicit citations so the runtime can refuse them.
+      const cite = typeof o.finding === "string" ? o.finding.trim() : "";
+      const finding =
+        type === "learning" && Object.hasOwn(o, "finding")
+          ? cite &&
+            cite.length <= MAX_FINDING_CITATION_CHARS &&
+            flattenMemoryText(cite) === cite
+            ? cite
+            : null
+          : undefined;
       out.push({
         ...(status
           ? { type, scope, content, status }
@@ -204,6 +215,7 @@ export function parseCandidatesDecoded(
         ...(guided ? { guided: true, ...conflict } : {}),
         ...(original ? { original } : {}),
         ...(failure ? { failure } : {}),
+        ...(finding !== undefined ? { finding } : {}),
       });
     }
     return { candidates: out, decoded };
