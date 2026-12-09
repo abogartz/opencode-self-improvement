@@ -8,9 +8,10 @@
 // adapter repo, then polls each repo's receiver run and self-reports
 // delivery — one line per repo, non-zero exit if any receiver misses.
 //
-// Auth: uses $FANOUT_TOKEN when set (CI), otherwise the local `gh auth`
-// login. GITHUB_TOKEN cannot dispatch across repos, so the fan-out needs its
-// own credential with dispatch rights on ocsi-dsh, ocsi-pi, and
+// Auth: uses $GH_TOKEN when set (CI — the workflow mints a short-lived
+// ocsi-triager installation token with Contents:write), otherwise the local
+// `gh auth` login. GITHUB_TOKEN cannot dispatch across repos, so the fan-out
+// needs its own credential with dispatch rights on ocsi-dsh, ocsi-pi, and
 // ocsi-oh-my-pi.
 //
 // Usage:
