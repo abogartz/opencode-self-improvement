@@ -1,10 +1,21 @@
 name: Fan-out publish
 
-# Manual publisher for the engine event bus (plan of record, phase 6).
+# Publisher for the engine event bus (plan of record, phase 6).
 # SNS/SQS style: this dispatches `ocsi-engine-event` to every adapter repo
 # (ocsi-dsh, ocsi-pi, ocsi-oh-my-pi), then polls each repo's receiver run
-# (fanout-receiver.yml) and self-reports "received" per repo. Run it from
-# the Actions tab; the engine version defaults to this repo's package.json.
+# (fanout-receiver.yml) and self-reports "received" per repo.
+#
+# Triggers:
+# - Automatic: fires when the Release workflow completes. The gate job
+#   compares the package version at the Release run's head commit with the
+#   version on main. Only a real release passes: semantic-release pushes a
+#   version-bump commit, so main moved ahead of the run's head. No-op runs
+#   and the bump push's own Release run see equal versions and skip; a
+#   failed Release run (npm publish included) never fans out. A late-
+#   completing stale run can re-notify the current version — the event is
+#   idempotent for receivers, which key on the engine version.
+# - Manual: workflow_dispatch from the Actions tab, with an optional note.
+#   The engine version defaults to this repo's package.json.
 #
 # Auth: a short-lived installation token minted from the ocsi-triager App —
 # same pattern as the release App in release.yml. GITHUB_TOKEN cannot
@@ -21,12 +32,63 @@ on:
         description: Note carried in the event payload
         required: false
         default: manual fan-out
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
 
 permissions:
   contents: read
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      fanout: ${{ steps.decide.outputs.fanout }}
+      note: ${{ steps.decide.outputs.note }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether to fan out
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          MANUAL_NOTE: ${{ inputs.note }}
+        run: |
+          set -eu
+          version_of() {
+            git show "$1:package.json" \
+              | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version"
+          }
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "fanout=true" >> "$GITHUB_OUTPUT"
+            echo "note=${MANUAL_NOTE:-manual fan-out}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$RUN_CONCLUSION" != "success" ]; then
+            echo "Release run concluded '$RUN_CONCLUSION' — nothing published, no fan-out"
+            echo "fanout=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --quiet origin "$RUN_HEAD_SHA" main
+          HEAD_VERSION=$(version_of "$RUN_HEAD_SHA")
+          MAIN_VERSION=$(version_of "origin/main")
+          if [ "$HEAD_VERSION" = "$MAIN_VERSION" ]; then
+            echo "Version still $MAIN_VERSION at $RUN_HEAD_SHA and on main — no-op Release run or the bump push's own run; no fan-out"
+            echo "fanout=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Engine moved $HEAD_VERSION -> $MAIN_VERSION — fanning out"
+            echo "fanout=true" >> "$GITHUB_OUTPUT"
+            echo "note=auto: engine $MAIN_VERSION (Release run $RUN_ID)" >> "$GITHUB_OUTPUT"
+          fi
+
   publish:
+    needs: gate
+    if: needs.gate.outputs.fanout == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -49,5 +111,5 @@ jobs:
       - name: Dispatch to receivers and poll for acks
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          FANOUT_NOTE: ${{ inputs.note }}
+          FANOUT_NOTE: ${{ needs.gate.outputs.note }}
         run: node scripts/fanout-publish.mjs
