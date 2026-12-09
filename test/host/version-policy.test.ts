@@ -8,8 +8,6 @@ const root = resolve(import.meta.dir, "../..");
 const adapters = join(root, "src/adapters");
 const entryPoints = new Map([
   ["opencode/memory-host.ts", true],
-  ["pi/runtime.ts", true],
-  ["oh-my-pi/extension.ts", true],
   ["opencode/tui/panel.tsx", false],
 ]);
 

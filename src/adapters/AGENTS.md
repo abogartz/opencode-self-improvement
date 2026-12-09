@@ -1,8 +1,9 @@
 # Adapter implementation boundaries
 
-These instructions apply to every harness adapter in this directory, including
-OpenCode, Pi and oh-my-pi. Treat each adapter as an independently extractable
-implementation of the host contract.
+These instructions apply to the harness adapter in this directory — OpenCode.
+The Pi-family adapters were extracted to their own repos on 2026-12-09
+(ocsi-pi, ocsi-oh-my-pi) and follow the same contract from outside. Treat the
+adapter as an independently extractable implementation of the host contract.
 
 - Do not share implementation code between adapters. Each adapter owns its
   helpers inside `src/adapters/<harness>/`.

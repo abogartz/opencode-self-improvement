@@ -9,10 +9,11 @@ is the map. A new document anywhere under `docs/` must gain a line below —
 
 ## Using the plugin
 
-- [Upstream Pi adapter](../README.pi.md) — users and maintainers: installation, shared storage, native API differences and tested limits.
-
-- [oh-my-pi adapter](reference/oh-my-pi.md) — users: installation, shared stores,
-  automatic capture, native commands, settings and tested limits.
+- Pi, oh-my-pi and dsh adapters — each maintained in its own repository,
+  sharing this engine's store:
+  [ocsi-pi](https://github.com/abogartz/ocsi-pi),
+  [ocsi-oh-my-pi](https://github.com/abogartz/ocsi-oh-my-pi),
+  [ocsi-dsh](https://github.com/abogartz/ocsi-dsh).
 - [Writing an adapter for another harness](reference/adapters.md) — contributors:
   what an adapter supplies, what stays shared, and the checklist for a new host.
 - [Install variants and the version floor](reference/install.md) — users: the install

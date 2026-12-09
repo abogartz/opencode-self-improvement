@@ -4,8 +4,12 @@
 experimental adapter API through `opencode-self-improvement/host` and
 `opencode-self-improvement/status`. These entry points ship in the published package.
 See the [external adapter API](adapter-api.md) for installation, exact version
-checks and compatibility limits. This is not a stable external SDK or a complete
-release workflow for independently maintained adapters.
+checks and compatibility limits. Three adapters are published and maintained
+outside this repo — [ocsi-pi](https://github.com/abogartz/ocsi-pi),
+[ocsi-oh-my-pi](https://github.com/abogartz/ocsi-oh-my-pi) and
+[ocsi-dsh](https://github.com/abogartz/ocsi-dsh) — and they are the worked
+examples of everything below. This is not a stable external SDK; each published
+adapter repo documents its own release flow.
 
 ## What you write, and what you do not
 
@@ -54,31 +58,35 @@ in prose.
 ## The rule that keeps adapters independent
 
 Adapters must not import each other, and shared code must not import an adapter.
-`test/host/import-boundary.test.ts` enforces both directions, catching type-only
-imports, re-exports, dynamic imports and `require`. Copy what you need from
-another adapter instead: the two Pi-family adapters duplicate several small
-helpers on purpose, because an adapter that shares code with a sibling cannot be
-extracted from this repository on its own.
+`test/host/import-boundary.test.ts` enforces both directions in the engine repo,
+catching type-only imports, re-exports, dynamic imports and `require`. The same
+rule governs the published adapter repos: an adapter that shares code with a
+sibling cannot be released on its own train. Copy what you need from another
+adapter instead — the Pi-family adapters duplicate several small helpers on
+purpose.
 
 ## Checklist
 
 1. Read `docs/internals/host-contract.md` for the required semantics.
 2. Run the programmable host in `test/simulator/host.ts`. It drives the real
    engine with no vendor SDK, so it shows what the engine asks for in seconds.
-3. Run the conformance suite in `test/host/runtime-contract.ts` against your
-   host. All three shipped adapters run their host through it; see the
-   `test/runtime/*-runtime-contract.test.ts` files for how that is wired.
-4. For a bundled adapter, add `src/adapters/<harness>/` and an entry point in
-   `package.json`. For an external experiment, follow the package setup in the
+3. Exercise your host against the engine's public boundary. The engine repo keeps
+   a reusable behavioral suite (`test/host/runtime-contract.ts`) driven by the
+   reference simulator and the OpenCode binding, but it lives inside the engine's
+   test tree and imports engine internals, so an external adapter cannot run it
+   as-is. The published adapters each exercise their host with their own native
+   tests.
+4. The only bundled adapter left is OpenCode. Publish an adapter as its own repo
+   consuming the packed engine — follow the package setup in the
    [API guide](adapter-api.md). Keep vendor SDK types and dependencies with the
    adapter; import engine services only through its public entry points.
 5. Test shutdown on purpose: start a capture, shut the host down, then read the
    store from a second process. This is where a harness that does not join
    cleanup shows up, and nothing else catches it.
-6. Add a CI job that installs the real host, following the `pi` and `oh-my-pi`
-   jobs in `.github/workflows/ci.yml`.
-7. Add a user-facing page under `docs/reference/` and a line for it in
-   `docs/README.md`, naming the host version you actually tested.
+6. Add a CI job that installs the real host and runs your native tests against
+   it — each published adapter repo carries one.
+7. Name the host version you actually tested in your own repo's README — users
+   find adapters there, not in the engine repo.
 
 ## Not settled yet
 

@@ -1,7 +1,7 @@
 # ADR 0010 — The store locks through `node:sqlite`; the engine loads on Node and on Bun
 
 Status: accepted (2026-11).
-Code: `src/store/lock.ts` (the lock), `src/core/runtime/{fs,glob,proc}.ts` (the primitives), pinned by `test/portable/glob-parity.test.ts` and `integration/pi/node-launcher.test.ts`. Issue: [#612](https://github.com/abogartz/opencode-self-improvement/issues/612); retires the stopgap of #610/#615.
+Code: `src/store/lock.ts` (the lock), `src/core/runtime/{fs,glob,proc}.ts` (the primitives), pinned by `test/portable/glob-parity.test.ts`; the Pi adapter's node-launcher pin left with the adapter extraction of 2026-12-09 (the Pi suite now lives in its own repo, [ocsi-pi](https://github.com/abogartz/ocsi-pi)). Issue: [#612](https://github.com/abogartz/opencode-self-improvement/issues/612); retires the stopgap of #610/#615.
 
 ## Decision
 

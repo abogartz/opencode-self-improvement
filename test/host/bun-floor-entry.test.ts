@@ -5,13 +5,7 @@
 // reason — a silent pass is dishonest, and the binary is a CI download, not a
 // dev machine's PATH. The current-runtime legs always run.
 import { describe, expect, test } from "bun:test";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -32,16 +26,6 @@ function belowFloor(triple: [number, number, number]): boolean {
       (triple[1] < MIN_BUN[1] ||
         (triple[1] === MIN_BUN[1] && triple[2] < MIN_BUN[2])))
   );
-}
-
-/** The extension entry package.json "omp".extensions points at. */
-function ompEntry(): string {
-  const manifest = JSON.parse(
-    readFileSync(join(REPO, "package.json"), "utf8"),
-  ) as { omp?: { extensions?: string[] } };
-  const entry = manifest.omp?.extensions?.[0];
-  if (!entry) throw new Error("package.json omp.extensions[0] is missing");
-  return resolve(REPO, entry);
 }
 
 function run(
@@ -87,26 +71,6 @@ test("the refusal helper refuses the pin and passes everything else", () => {
   expect(bunFloorRefusal("not-a-version")).toBeNull();
   expect(bunFloorRefusal(MIN_BUN.join("."))).toBeNull();
   expect(bunFloorRefusal("9.9.9")).toBeNull();
-});
-
-test("the oh-my-pi forwarder under the current bun stays silent", async () => {
-  // The entry path comes from the manifest at run time, so the import is
-  // dynamic — this is the module-loading boundary the suite exists for.
-  const entry = ompEntry();
-  const logged: string[] = [];
-  const realError = console.error;
-  console.error = (...args: unknown[]) => {
-    logged.push(args.map(String).join(" "));
-  };
-  try {
-    const mod = await import(entry);
-    expect(typeof mod.default).toBe("function");
-  } finally {
-    console.error = realError;
-  }
-  // The current runtime is at or above the floor (engines.bun >=1.4.0), so
-  // the gate has nothing to say and the forwarder stays the lazy real one.
-  expect(logged).toEqual([]);
 });
 
 test("both TUI entries export the real panel on current Bun", async () => {
@@ -222,77 +186,5 @@ await panel.setup({});
         expect(r.stderr).toContain("below the supported minimum");
       },
     );
-
-    test("the public oh-my-pi factory returns an inert extension on old Bun", () => {
-      const r = run(
-        [
-          binary,
-          "--eval",
-          `
-import { createOhMyPiMemory } from "opencode-self-improvement/oh-my-pi";
-const extension = createOhMyPiMemory({ options: { autoCapture: false } });
-if (typeof extension !== "function")
-  throw new Error("expected a synchronous factory");
-await extension({});
-`,
-        ],
-        REPO,
-      );
-      expect(r.exit, r.stderr).toBe(0);
-      expect(r.stderr.trim().split("\n")).toHaveLength(1);
-      expect(r.stderr).toContain("below the supported minimum");
-    });
-
-    test("the oh-my-pi manifest entry refuses, prints once, registers nothing", () => {
-      const entry = ompEntry();
-      const dir = mkdtempSync(join(tmpdir(), "osi-bun-floor-"));
-      try {
-        const harness = join(dir, "harness.ts");
-        writeFileSync(
-          harness,
-          `
-const counts = { on: 0, registerTool: 0, registerCommand: 0 };
-const pi = new Proxy(
-  {},
-  {
-    get(_target, prop) {
-      if (typeof prop === "string" && prop in counts) {
-        return () => {
-          counts[prop] += 1;
-        };
-      }
-      return () => undefined;
-    },
-  },
-);
-const mod = await import(process.env.OSI_ENTRY);
-const lines: string[] = [];
-lines.push("defaultType=" + typeof mod.default);
-let forwarded = false;
-try {
-  await mod.default(pi);
-} catch {
-  forwarded = true;
-}
-lines.push("forwarded=" + String(forwarded));
-lines.push("counts=" + JSON.stringify(counts));
-process.stdout.write(lines.join("\\n") + "\\n");
-`,
-        );
-        const r = run([binary, harness], dir, { OSI_ENTRY: entry });
-        expect(r.exit).toBe(0);
-        expect(r.stdout).toContain("defaultType=function");
-        expect(r.stdout).toContain("forwarded=false");
-        expect(r.stdout).toContain('"on":0');
-        expect(r.stdout).toContain('"registerTool":0');
-        expect(r.stdout).toContain('"registerCommand":0');
-        expect(r.stderr).toContain("[opencode-self-improvement]");
-        expect(r.stderr).not.toContain("ResolveMessage");
-        expect(r.stderr).not.toContain("bun install");
-        expect(r.stderr.trim().split("\n")).toHaveLength(1);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    });
   },
 );

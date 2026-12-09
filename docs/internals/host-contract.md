@@ -95,13 +95,6 @@ an `auto_capture_refused` reason; queue overflow and unavailable subscriptions a
 reported as skips. Evidence remains best-effort on unwritable disks. Status uses
 explicit terminal reasons when present and retains inference for legacy records.
 
-The oh-my-pi installer exercises its real dispatcher with an isolated, token-free
-shutdown handler and compares the observed timeout with the SDK export and adapter
-declaration. A shortened dispatcher budget fails installation, not just a test of
-a copied constant. This adds about two seconds to the first capture-enabled setup
-in a process. Other capability declarations still require their behavioral suites;
-this check does not claim to verify every host capability.
-
 ## Capabilities and attribution
 
 The useful baseline is tools, resolved ownership, prompt observations and

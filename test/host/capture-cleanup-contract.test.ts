@@ -7,10 +7,7 @@ import { parse } from "@babel/parser";
 // to a longer duration must not turn a forbidden cleanup race into a survivor.
 for (const path of [
   "src/runtime/capture.ts",
-  "src/adapters/oh-my-pi/capture.ts",
-  "src/adapters/oh-my-pi/extension.ts",
-  "src/adapters/pi/capture.ts",
-  "src/adapters/pi/runtime.ts",
+  "src/adapters/opencode/capture.ts",
 ]) {
   const file = resolve(import.meta.dir, "../..", path);
   if (!existsSync(file)) continue;
