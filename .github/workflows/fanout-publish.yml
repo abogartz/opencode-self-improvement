@@ -6,11 +6,13 @@ name: Fan-out publish
 # (fanout-receiver.yml) and self-reports "received" per repo. Run it from
 # the Actions tab; the engine version defaults to this repo's package.json.
 #
-# Requires the FANOUT_TOKEN secret: a credential (PAT or GitHub App token)
-# that can POST repository_dispatch to all three adapter repos.
-# GITHUB_TOKEN cannot dispatch cross-repo, and the release App is core-only,
-# so the fan-out carries its own credential. Without it the job fails early
-# with instructions instead of half-dispatching.
+# Auth: a short-lived installation token minted from the ocsi-triager App —
+# same pattern as the release App in release.yml. GITHUB_TOKEN cannot
+# dispatch cross-repo, and the repository_dispatch endpoint requires
+# Contents:write, which the triager installation carries. The triager App
+# has a single (account-level) installation, so app-id + private-key
+# resolve it the same way they resolve the release App.
+# Secrets: TRIAGER_APP_PRIVATE_KEY; variable: TRIAGER_APP_ID.
 
 on:
   workflow_dispatch:
@@ -29,17 +31,16 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Require FANOUT_TOKEN
-        env:
-          FANOUT_TOKEN: ${{ secrets.FANOUT_TOKEN }}
-        run: |
-          if [ -z "$FANOUT_TOKEN" ]; then
-            echo "::error::FANOUT_TOKEN is not set. The fan-out needs a credential that can dispatch repository_dispatch to ocsi-dsh, ocsi-pi, and ocsi-oh-my-pi (GITHUB_TOKEN cannot dispatch cross-repo). Add it under Settings > Secrets and variables > Actions."
-            exit 1
-          fi
+      - name: Mint triager-App token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.TRIAGER_APP_ID }}
+          private-key: ${{ secrets.TRIAGER_APP_PRIVATE_KEY }}
+          permission-contents: write
 
       - name: Dispatch to receivers and poll for acks
         env:
-          GH_TOKEN: ${{ secrets.FANOUT_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           FANOUT_NOTE: ${{ inputs.note }}
         run: node scripts/fanout-publish.mjs
