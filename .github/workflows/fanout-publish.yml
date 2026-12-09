@@ -37,6 +37,13 @@ jobs:
         with:
           app-id: ${{ vars.TRIAGER_APP_ID }}
           private-key: ${{ secrets.TRIAGER_APP_PRIVATE_KEY }}
+          # owner is load-bearing, not decoration: without it the action
+          # defaults to the current repo and mints the token scoped to
+          # opencode-self-improvement only — cross-repo dispatch then 403s
+          # (measured: the mint response's repositories field shows the
+          # scoping). Setting owner makes it mint for ALL repositories of
+          # the triager installation, which is what a fan-out needs.
+          owner: ${{ github.repository_owner }}
           permission-contents: write
 
       - name: Dispatch to receivers and poll for acks
