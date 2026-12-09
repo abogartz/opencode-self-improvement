@@ -29,7 +29,11 @@ const REPOS = [
 const EVENT_TYPE = "ocsi-engine-event";
 const RECEIVER_WORKFLOW = "fanout-receiver.yml";
 const ACK_PHRASE = "got the message, boss!";
-const POLL_TIMEOUT_MS = 4 * 60 * 1000;
+// The receivers now wait for their bump PR to merge (auto-merge gated on the
+// required checks) before their run completes — dsh's cold-runner npm ci +
+// build plus the Windows check leg can take ~10 minutes. 15 minutes leaves
+// headroom without masking a genuinely dead receiver.
+const POLL_TIMEOUT_MS = 15 * 60 * 1000;
 const POLL_INTERVAL_MS = 5 * 1000;
 
 function arg(name, fromEnv, fallback) {
