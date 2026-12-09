@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { cpSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-export type AdapterName = "pi" | "oh-my-pi" | "opencode";
+export type AdapterName = "opencode";
 
 async function run(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
   const child = Bun.spawn(args, { cwd, env, stdout: "pipe", stderr: "pipe" });
@@ -39,17 +39,15 @@ export async function installExtractedAdapter({
     join(source, "src"),
     { recursive: true },
   );
-  const entry =
-    adapter === "opencode" ? "./src/plugin.ts" : "./src/extension.ts";
+  const entry = "./src/plugin.ts";
   await Bun.write(
     join(source, "index.ts"),
     `export { default } from "${entry}";\nexport * from "${entry}";\n`,
   );
-  if (adapter === "opencode")
-    await Bun.write(
-      join(source, "tui.ts"),
-      'export { default } from "./src/tui/panel.tsx";\n',
-    );
+  await Bun.write(
+    join(source, "tui.ts"),
+    'export { default } from "./src/tui/panel.tsx";\n',
+  );
   await Bun.write(
     join(source, "package.json"),
     JSON.stringify({
@@ -59,12 +57,10 @@ export async function installExtractedAdapter({
       main: "./index.ts",
       exports: {
         ".": "./index.ts",
-        ...(adapter === "opencode" ? { "./tui": "./src/tui/panel.tsx" } : {}),
+        "./tui": "./src/tui/panel.tsx",
       },
       files: ["src", "index.ts", "tui.ts"],
       dependencies: { "opencode-self-improvement": `file:${engineTarball}` },
-      ...(adapter === "pi" ? { pi: { extensions: [entry] } } : {}),
-      ...(adapter === "oh-my-pi" ? { omp: { extensions: [entry] } } : {}),
     }),
   );
   const archive = join(dirname(consumer), `${name}.tgz`);

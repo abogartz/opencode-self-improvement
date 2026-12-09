@@ -105,11 +105,7 @@ try {
   ]);
   const installed = join(consumer, "node_modules/opencode-self-improvement");
   assert.equal(realpathSync(installed), installed);
-  for (const sdk of [
-    "@opencode/plugin",
-    "@earendil-works/pi-coding-agent",
-    "@oh-my-pi/pi-ai",
-  ])
+  for (const sdk of ["@opencode/plugin"])
     assert.equal(existsSync(join(consumer, "node_modules", sdk)), false, sdk);
   await run("Typecheck public API with Node-only types", [
     process.execPath,
@@ -143,7 +139,7 @@ try {
   );
   assert.notEqual(realpathSync(consumerAlias), consumerAlias);
   try {
-    for (const adapter of ["pi", "oh-my-pi", "opencode"] as const) {
+    for (const adapter of ["opencode"] as const) {
       adapters.push(
         await installExtractedAdapter({
           adapter,
@@ -160,20 +156,13 @@ try {
   } finally {
     unlinkSync(consumerAlias);
   }
-  // Host SDKs are needed to typecheck the real adapters, not to load the engine.
+  // Host SDKs are needed to typecheck the real adapter, not to load the engine.
   const sdkNames = [
-    "@earendil-works/pi-coding-agent",
-    "@earendil-works/pi-ai",
-    "@oh-my-pi/pi-ai",
-    "@oh-my-pi/pi-catalog",
     "@opencode/plugin",
     "@opentui/core",
     "@opentui/solid",
     "solid-js",
   ];
-  const omp = await Bun.file(
-    join(root, "integration/oh-my-pi/package.json"),
-  ).json();
   await run("Install native SDK types", [
     process.execPath,
     "add",
@@ -181,7 +170,6 @@ try {
     "--ignore-scripts",
     `@types/bun@${manifest.devDependencies["@types/bun"]}`,
     ...sdkNames.map((name) => `${name}@${manifest.devDependencies[name]}`),
-    `@oh-my-pi/pi-coding-agent@${omp.dependencies["@oh-my-pi/pi-coding-agent"]}`,
   ]);
   removeBundledAdapters(consumer);
   const config = await Bun.file(join(consumer, "tsconfig.json")).json();
@@ -199,7 +187,7 @@ try {
     join(consumer, "reject-version.ts"),
   );
   await Bun.write(join(consumer, "tsconfig.json"), JSON.stringify(config));
-  await run("Typecheck every extracted adapter including OpenCode TUI", [
+  await run("Typecheck the extracted OpenCode adapter including its TUI", [
     process.execPath,
     join(consumer, "node_modules/typescript/bin/tsc"),
     "--project",
@@ -222,7 +210,7 @@ try {
   );
   assert.equal(readFileSync(cachedVersion, "utf8"), versionSource);
   env.OPENCODE_MEMORY_DIR = join(work, "mismatch-memory");
-  await run("Reject incompatible engine in all extracted adapters", [
+  await run("Reject incompatible engine in the extracted OpenCode adapter", [
     process.execPath,
     "reject-version.ts",
   ]);

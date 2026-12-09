@@ -7,15 +7,7 @@
     ".": "./index.ts",
     "./host": "./src/host/index.ts",
     "./status": "./src/status/index.ts",
-    "./tui": "./tui.ts",
-    "./oh-my-pi": "./oh-my-pi.ts",
-    "./pi": "./src/adapters/pi/extension.ts"
-  },
-  "omp": {
-    "description": "Shared memory, context, native commands, and automatic turn-end and compaction capture.",
-    "extensions": [
-      "./oh-my-pi.ts"
-    ]
+    "./tui": "./tui.ts"
   },
   "module": "index.ts",
   "type": "module",
@@ -43,7 +35,6 @@
   "files": [
     "index.ts",
     "tui.ts",
-    "oh-my-pi.ts",
     "tsconfig.json",
     "src",
     "command",
@@ -51,14 +42,10 @@
     "docs",
     "SECURITY.md",
     "README.md",
-    "README.oh-my-pi.md",
-    "LICENSE",
-    "README.pi.md"
+    "LICENSE"
   ],
   "devDependencies": {
     "@biomejs/biome": "2.6.2",
-    "@oh-my-pi/pi-ai": "19.2.1",
-    "@oh-my-pi/pi-catalog": "19.2.1",
     "@opencode/plugin": "2.0.32",
     "@opentui/core": "0.6.6",
     "@opentui/solid": "0.6.6",
@@ -66,9 +53,7 @@
     "@types/bun": "1.4.2",
     "semantic-release": "25.0.9",
     "solid-js": "1.9.17",
-    "typescript": "7.0.2",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0"
+    "typescript": "7.0.2"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.6.6",
@@ -80,7 +65,6 @@
     "test:adapter-package": "bun scripts/test-adapter-package.ts",
     "test": "bun test ./test/ --parallel=4 --timeout=20000",
     "test:simulator": "bun test ./test/simulator/ ./test/runtime/ --timeout=20000",
-    "test:oh-my-pi": "bun x tsc --noEmit -p integration/oh-my-pi/tsconfig.json && bun test ./integration/oh-my-pi/ --timeout=240000",
     "test:e2e": "bun test ./e2e/ --parallel=4 --timeout 240000",
     "gate": "bun scripts/merge-gate.ts",
     "gate:hooks": "git config core.hooksPath .githooks",
@@ -98,18 +82,11 @@
     "format:check": "biome format",
     "lint": "biome lint && bun run format:check",
     "lint:comments": "bun scripts/comment-lint.ts",
-    "test:pi": "bun x tsc --noEmit -p integration/pi/tsconfig.json && bun test ./integration/pi/ --timeout=240000",
-    "test:store-lock": "bun test ./integration/pi/store-lock-cross-runtime.test.ts --timeout=120000",
     "test:bun-floor": "bun test ./test/host/bun-floor-entry.test.ts --timeout=20000"
   },
   "dependencies": {
     "@babel/parser": "7.29.9",
     "@lezer/markdown": "1.8.1",
     "zod": "4.6.7"
-  },
-  "pi": {
-    "extensions": [
-      "./src/adapters/pi/extension.ts"
-    ]
   }
 }

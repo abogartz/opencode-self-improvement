@@ -133,8 +133,6 @@ test("the job list is the one a pull request has today", () => {
     "bun-floor",
     "coverage",
     "lint",
-    "oh-my-pi",
-    "pi",
     "smoke",
     "smoke-latest",
     "smoke-stable",
@@ -163,11 +161,7 @@ test("windows-latest legs are pull-request-only", () => {
   const windows = jobs(readWorkflow()).filter((j) =>
     /windows-latest/.test(j.lines.join("\n")),
   );
-  expect(windows.map((j) => j.name).sort()).toEqual([
-    "oh-my-pi",
-    "pi",
-    "test-windows",
-  ]);
+  expect(windows.map((j) => j.name).sort()).toEqual(["test-windows"]);
   for (const job of windows) {
     expect(jobIf(job), `job ${job.name}`).toBe(PR_ONLY);
   }

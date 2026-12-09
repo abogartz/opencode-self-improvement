@@ -10,23 +10,16 @@ const publicEngine = new Set([
   "opencode-self-improvement/status",
 ]);
 // A host SDK is a package that only the harness process provides: the plugin
-// or extension interface a host exposes to code it loads, plus the runtime
-// libraries the host injects into that process (its UI layer and AI client
-// packages). Shared code reaches a host only through an adapter, so importing
-// one outside src/adapters/ is a boundary violation, and adopting a harness
-// means adding its SDK here. Membership: every SDK package an adapter
-// imports, the host-SDK inventory in scripts/test-adapter-package.ts, the
-// integration manifests under integration/, and the retired Pi package named
-// in README.pi.md. Matching is by package root: a member or one of its
-// subpaths is that SDK; a package that merely contains a host name is not.
+// interface OpenCode exposes to code it loads, plus the runtime libraries the
+// host injects into that process (its UI layer). Shared code reaches a host
+// only through an adapter, so importing one outside src/adapters/ is a
+// boundary violation, and adopting a harness means adding its SDK here.
+// Membership: every SDK package the OpenCode adapter and its TUI import, and
+// the host-SDK inventory in scripts/test-adapter-package.ts. Matching is by
+// package root: a member or one of its subpaths is that SDK; a package that
+// merely contains a host name is not.
 const hostSdks = new Set([
   "@opencode/plugin",
-  "@earendil-works/pi-coding-agent",
-  "@earendil-works/pi-ai",
-  "@oh-my-pi/pi-ai",
-  "@oh-my-pi/pi-catalog",
-  "@oh-my-pi/pi-coding-agent",
-  "@mariozechner/pi-coding-agent",
   "@opentui/core",
   "@opentui/solid",
   "solid-js",
@@ -174,7 +167,7 @@ test("shared source cannot depend on adapters or their entry forwarders", () => 
   ).toEqual([]);
 });
 
-test("each adapter owns its implementation without cross-adapter imports", () => {
+test("each adapter owns its implementation without cross-tree imports", () => {
   const files = [
     ...new Bun.Glob("**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}").scanSync({
       cwd: join(SRC, "adapters"),
@@ -186,12 +179,10 @@ test("each adapter owns its implementation without cross-adapter imports", () =>
     const path = join(SRC, "adapters", file);
     expect(violations(path, readFileSync(path, "utf8")), file).toEqual([]);
   }
-  const file = join(SRC, "adapters/oh-my-pi/extension.ts");
+  const file = join(SRC, "adapters/opencode/plugin.ts");
   for (const source of [
-    'import { textContent } from "../pi/delivery.ts";',
-    'export * from "../pi-family/capture.ts";',
-    'import type { PluginCtx } from "../opencode/context.ts";',
-    'const lazy = import("../pi/runtime.ts");',
+    'import { parseLine } from "../../core/logfmt/format.ts";',
+    'const lazy = import("../../runtime/setup.ts");',
     'import "../../../index.ts";',
   ])
     expect(violations(file, source), source).toHaveLength(1);
@@ -206,7 +197,7 @@ test("each adapter owns its implementation without cross-adapter imports", () =>
 });
 
 test("adapters cannot bypass the public engine API with types, aliases or lazy loads", () => {
-  const file = join(SRC, "adapters/pi/runtime.ts");
+  const file = join(SRC, "adapters/opencode/plugin.ts");
   for (const source of [
     'import "../../runtime/setup.ts";',
     'import type { MemoryHost } from "../../host/runtime.ts";',
@@ -214,8 +205,6 @@ test("adapters cannot bypass the public engine API with types, aliases or lazy l
     'const helpers = require("../../telemetry/record.ts");',
     'type Private = typeof import("../../host/runtime.ts");',
     'import "opencode-self-improvement/src/runtime/setup.ts";',
-    'import "opencode-self-improvement/pi";',
-    'import "opencode-self-improvement/oh-my-pi";',
     'import "opencode-self-improvement/tui";',
     'import "opencode-self-improvement";',
     'import "#engine";',
@@ -230,8 +219,8 @@ test("boundary inspection covers values, types, re-exports and lazy dependencies
   const file = join(SRC, "runtime/setup.ts");
   for (const source of [
     'import { toolIdentity } from "../adapters/opencode/identity.ts";',
-    'import type { Context } from "../adapters/pi/context.ts";',
-    'export * from "../adapters/oh-my-pi/context.ts";',
+    'import type { Context } from "../adapters/opencode/context.ts";',
+    'export * from "../adapters/opencode/context.ts";',
     'export { toolIdentity } from "../adapters/opencode/identity.ts";',
     'const module = import("../adapters/opencode/identity.ts");',
     'const module = require("../adapters/opencode/identity.ts");',
@@ -245,8 +234,6 @@ test("boundary inspection covers values, types, re-exports and lazy dependencies
       (target) => `import "../${target.slice(4)}";`,
     ),
     'import { createOpenCodeHost } from "../core/host";',
-    'import "opencode-self-improvement/pi";',
-    'import "opencode-self-improvement/oh-my-pi";',
     'import "opencode-self-improvement/tui";',
     'import "opencode-self-improvement";',
   ])
@@ -261,15 +248,10 @@ test("boundary inspection covers values, types, re-exports and lazy dependencies
 
 const hostSdkImportForms = [
   'import { Plugin } from "@opencode/plugin/promise/plugin";',
-  'import type { Model } from "@oh-my-pi/pi-ai";',
-  'export * from "@earendil-works/pi-coding-agent";',
-  'export { completeSimple } from "@oh-my-pi/pi-ai";',
   'const sdk = import("@opencode/plugin");',
   'const sdk = require("solid-js");',
   'type Sdk = typeof import("@opentui/solid");',
   "const sdk = import(`@opentui/core`);",
-  'import "@mariozechner/pi-coding-agent";',
-  'import sdk = require("@oh-my-pi/pi-catalog");',
 ];
 
 test("shared source cannot reach a host SDK in any import form", () => {
@@ -316,7 +298,7 @@ test("a package that merely contains a host name is not a host SDK", () => {
   for (const source of [
     'import { fork } from "solid-js-router";',
     'import { helpers } from "@opencode/plugin-community";',
-    'import type { T } from "@oh-my-pi/pi-ai-utils/types";',
+    'import type { T } from "@opentui/solid-extras/types";',
     'import { theme } from "opentui-themes";',
   ])
     expect(violations(file, source), source).toEqual([]);
@@ -343,8 +325,6 @@ test("a subpath of a host SDK is the same host SDK", () => {
     'import { tui } from "@opencode/plugin/tui";',
     'import { context } from "@opencode/plugin/tui/context";',
     'import { store } from "solid-js/store";',
-    'import type { Extension } from "@earendil-works/pi-coding-agent/dist/extensions/types";',
-    'import { runner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";',
   ])
     expect(violations(file, source), source).toHaveLength(1);
 });

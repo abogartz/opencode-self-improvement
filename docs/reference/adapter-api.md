@@ -203,31 +203,30 @@ for a new contract rather than rewriting the old consumer to pass. This first
 baseline prepares future compatibility checks; it does not demonstrate
 compatibility between two independently released versions today.
 
-The same command then copies each production adapter's sources unchanged into
-its own package, packs and installs those packages beside the engine, installs
-their native SDK types (including Bun types for Bun-native SDKs), and typechecks
-every adapter including OpenCode's TUI. This later SDK check is separate from
-the Node-only public-entry check.
+The same command then copies the production adapter's sources unchanged into
+its own package, packs and installs that package beside the engine, installs
+its native SDK types, and typechecks the adapter including OpenCode's TUI.
+This later SDK check is separate from the Node-only public-entry check.
 The engine's bundled adapter directory is removed first, so a private import or
 fallback to a bundled adapter cannot make this test pass. No checkout aliases or
 linked source trees are available to the consumer.
 
 Finally, the test changes only the installed fixture engine's advertised API
-version to `0.2.0` and starts a fresh process. All three extracted adapters must
+version to `0.2.0` and starts a fresh process. The extracted adapter must
 reject it before touching native host ports or creating a store. This is a
 fault-injection check, not a claim that an API `0.2.0` implementation exists.
 
 ## Maintained adapters exercise the public API
 
-Pi, oh-my-pi and OpenCode import the engine only through `/host` and `/status`,
-including type-only imports. Their relative imports stay within their own
-adapter directory. `test/host/import-boundary.test.ts` enforces this policy for
-static imports, exports, type references, require calls and lazy imports.
+OpenCode imports the engine only through `/host` and `/status`, including
+type-only imports. Its relative imports stay within its own adapter directory.
+`test/host/import-boundary.test.ts` enforces this policy for static imports,
+exports, type references, require calls and lazy imports. The separately
+published adapters ([ocsi-pi](https://github.com/abogartz/ocsi-pi),
+[ocsi-oh-my-pi](https://github.com/abogartz/ocsi-oh-my-pi),
+[ocsi-dsh](https://github.com/abogartz/ocsi-dsh)) follow the same rule against
+the published engine.
 
-- `bun run test:pi` and `bun run test:oh-my-pi` exercise their real native SDKs.
-  Installation scenarios run for both bundled and separately packed adapters,
-  checking all tools, restart recall and injection, configuration, native command
-  workflows, repository isolation, capture, uninstall and shared-store readback.
 - `bun test e2e/load.test.ts` checks native OpenCode loading from source, the
   engine tarball and a separately packed adapter, shipped commands and the TUI
   JSX runtime. The separate adapter also writes, recalls and injects after a
@@ -235,9 +234,10 @@ static imports, exports, type references, require calls and lazy imports.
 - `bun run test:e2e` exercises OpenCode's host behavior; `bun test ./test/` covers
   the shared runtime and adapters' behavioral conformance.
 
-The native extraction tests also remove the engine's bundled adapters. This
-tests those production sources against the same revision's public boundary. They remain
-bundled for distribution; the fixtures do not publish separate adapter packages.
+The extraction test removes the engine's bundled adapter directory, testing the
+production sources against the same revision's public boundary. The Pi-family
+adapters left this repository for their own release trains on 2026-12-09; the
+fixtures do not publish separate adapter packages.
 The broader reference/conformance suite remains repository-local, not an
 exported test kit. A new adapter still needs native host tests for its own events,
 model access and shutdown guarantees; existing adapters do not certify a new
