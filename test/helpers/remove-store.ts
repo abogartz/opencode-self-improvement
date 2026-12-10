@@ -11,10 +11,19 @@
 // That is also the answer for a real user. Deleting the memory root while an
 // opencode session is alive is a stop-the-session operation on Windows.
 import { rmSync } from "node:fs";
+import { closeAllGateDatabases } from "../../src/capture/seat-gate.ts";
 import {
   closeAllLockDatabases,
   heldLockSectionsUnder,
 } from "../../src/store/lock.ts";
+
+/** The default idle close: store-lock and seat-gate connections alike. Both
+ * are cached SQLite handles, and both turn a store directory undeletable on
+ * Windows while they live, so teardown closes them together. */
+const closeAllIdleDatabases = (): void => {
+  closeAllLockDatabases();
+  closeAllGateDatabases();
+};
 
 /**
  * Codes that mean "something still has this open", not "this delete is wrong".
@@ -42,7 +51,8 @@ interface BusyOptions {
    * Defaults to the real seam in src/store/lock.ts.
    */
   held?: () => string[];
-  /** Release this process's idle lock connections. Runs before every retry. */
+  /** Release this process's idle store-lock and seat-gate connections.
+   * Runs before every retry. */
   closeIdle?: () => void;
 }
 
@@ -107,7 +117,7 @@ export function removeWhileBusy(
   const budgetMs = opts.budgetMs ?? BUDGET_MS;
   const warn = opts.warn ?? toConsole;
   const held = opts.held ?? (() => heldLockSectionsUnder(dir));
-  const closeIdle = opts.closeIdle ?? closeAllLockDatabases;
+  const closeIdle = opts.closeIdle ?? closeAllIdleDatabases;
   const sleep = opts.sleep ?? ((ms: number) => Bun.sleepSync(ms));
   closeIdle();
   let attempts = 0;
@@ -150,7 +160,7 @@ export async function removeWhileBusyAsync(
   const budgetMs = opts.budgetMs ?? BUDGET_MS;
   const warn = opts.warn ?? toConsole;
   const held = opts.held ?? (() => heldLockSectionsUnder(dir));
-  const closeIdle = opts.closeIdle ?? closeAllLockDatabases;
+  const closeIdle = opts.closeIdle ?? closeAllIdleDatabases;
   const wait =
     opts.wait ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   closeIdle();

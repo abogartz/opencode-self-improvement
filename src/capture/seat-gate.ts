@@ -14,7 +14,10 @@
 // (src/store/lock.ts): node:sqlite — already a hard dependency of every
 // store write — `PRAGMA busy_timeout = 0` with application-side bounded
 // waiting, rollback journal mode so no -wal/-shm sidecars sit beside the
-// file, and owner-only 0600. The dot-prefixed name never matches the store's
+// file, owner-only 0600, and the connection lifecycle: cached connections
+// close on a teardown export and an exit hook, mirroring
+// `closeAllLockDatabases`, because an open handle is an undeletable file on
+// Windows. The dot-prefixed name never matches the store's
 // `*.logfmt` scan: claims are coordination state, not data. A claim left
 // behind by a crashed process expires on its TTL and the next admission's
 // transaction reaps it — no heartbeat, because a legitimate holder's model
@@ -162,6 +165,50 @@ function touchGateDb(dbPath: string): DatabaseSync | undefined {
   gateDbs.set(dbPath, cached);
   return cached;
 }
+
+/**
+ * Test seam: the gate databases this process holds a handle to right now.
+ *
+ * The handle is the Windows-visible part of this design, exactly as in the
+ * store lock: Windows will not delete a directory that contains an open
+ * file, so a connection kept after the last writer finishes turns "delete
+ * your store to reset it" into EBUSY — measured on the Windows runner for
+ * the store lock, and the same rule applies here. That cannot be observed
+ * portably by trying to delete the file — POSIX allows it either way — so
+ * the seam reports the handle set directly.
+ */
+export function heldGateDatabases(): string[] {
+  return [...gateDbs.keys()];
+}
+
+/**
+ * Close every cached gate connection.
+ *
+ * The gate has no in-use notion to respect: a claim is a row, not a held
+ * handle, and an admission wait still in flight reopens through the cache on
+ * its next attempt. So the blanket close is the whole policy, and the
+ * contract mirrors the store lock's — the real caller stops its sessions
+ * first, and the test helper `removeStore` calls this before `rmSync`. A
+ * release that later finds no cached connection is already the documented
+ * best-effort path: the claim's TTL owns the recovery.
+ */
+export function closeAllGateDatabases(): void {
+  for (const dbPath of [...gateDbs.keys()]) {
+    const db = gateDbs.get(dbPath);
+    gateDbs.delete(dbPath);
+    try {
+      db?.close();
+    } catch {
+      // Already gone. A leaked handle is strictly better than a stuck one.
+    }
+  }
+}
+
+// The store lock registers the same hook for the same reason: a process that
+// exits without closing leaves its handles to the OS, and a teardown racing
+// the exit sees them. Mirroring it here keeps one rule for every SQLite
+// connection this plugin opens.
+process.on("exit", closeAllGateDatabases);
 
 /**
  * ONE admission attempt: reap this seat's expired claims, count the live

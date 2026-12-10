@@ -14,7 +14,13 @@ import {
   captureCursor,
   resetCaptureCursors,
 } from "../../src/capture/policy.ts";
-import { seatGateDbExists } from "../../src/capture/seat-gate.ts";
+import {
+  admitCaptureSeat,
+  closeAllGateDatabases,
+  heldGateDatabases,
+  releaseSeatClaim,
+  seatGateDbExists,
+} from "../../src/capture/seat-gate.ts";
 import { modelRefTag } from "../../src/capture/session-model.ts";
 import { evidenceDir } from "../../src/core/config/paths.ts";
 import { parseLine } from "../../src/core/logfmt/format.ts";
@@ -29,7 +35,7 @@ import {
   resetCaptureRefusals,
   resetTurnCadenceState,
 } from "../../src/runtime/capture.ts";
-import { removeStore } from "../helpers/remove-store.ts";
+import { removeStore, removeWhileBusy } from "../helpers/remove-store.ts";
 
 const TRANSCRIPT = [
   {
@@ -655,5 +661,77 @@ describe("idle and compaction on one session", () => {
     park.release();
     await waitFor(() => seat.ends.length === 1);
     await capture.cleanup?.();
+  });
+});
+
+describe("gate connection lifecycle", () => {
+  test("a released claim's connection stays cached until a teardown closes it", async () => {
+    // The measured fact behind the Windows EBUSY: release empties the claim
+    // table but NOT the handle. Release touches the connection cache — it
+    // never closes it — so the file stays open for the life of the process
+    // unless a teardown says so. The pin asserts the handle set directly:
+    // whether unlink would fail is not observable portably (POSIX allows it
+    // either way), the handle count is.
+    const admission = await admitCaptureSeat({
+      seatKey: "fixture/local",
+      limit: 1,
+      ttlMs: 5000,
+      waitBudgetMs: 0,
+    });
+    expect(admission.outcome).toBe("admitted");
+    await releaseSeatClaim((admission as { claimId: string }).claimId);
+
+    // The claim is gone...
+    expect(readClaims()).toEqual([]);
+    // ...and the handle is not: one cached connection, the gate database.
+    const held = heldGateDatabases();
+    expect(held).toHaveLength(1);
+    expect(held[0]?.endsWith(".capture-gate.sqlite")).toBe(true);
+
+    // The teardown close empties the handle set.
+    closeAllGateDatabases();
+    expect(heldGateDatabases()).toEqual([]);
+  });
+
+  test("the process exit registration closes gate connections, mirroring the store lock", () => {
+    // The store lock registers the same hook for the same reason; the gate
+    // follows the convention. The registration itself is the portable
+    // observable — an exit handler's effect cannot be seen from inside the
+    // process that is exiting.
+    expect(process.listeners("exit")).toContain(closeAllGateDatabases);
+  });
+
+  test("the default teardown close releases gate handles alongside lock handles", async () => {
+    // The Windows teardown guard, portable form: the retry loop's DEFAULT
+    // closeIdle must close gate connections, not just lock ones. A delete
+    // that always refuses EBUSY stands in for Windows — the loop's first
+    // act is the idle close, so the handle must be gone when it reports.
+    const admission = await admitCaptureSeat({
+      seatKey: "fixture/teardown",
+      limit: 1,
+      ttlMs: 5000,
+      waitBudgetMs: 0,
+    });
+    expect(admission.outcome).toBe("admitted");
+    expect(heldGateDatabases()).toHaveLength(1);
+
+    const cleaned = removeWhileBusy(
+      "osi-gate-teardown",
+      () => {
+        throw Object.assign(new Error("resource busy"), { code: "EBUSY" });
+      },
+      {
+        budgetMs: 0,
+        held: () => [],
+        sleep: () => {},
+        warn: () => {},
+      },
+    );
+    expect(cleaned).toBe(false);
+    expect(heldGateDatabases()).toEqual([]);
+    // The claim outlived its handle: the table is coordination state, and
+    // closing the connection does not delete rows. (The file goes with the
+    // store root; a live claim's TTL owns any recovery.)
+    await releaseSeatClaim((admission as { claimId: string }).claimId);
   });
 });
