@@ -328,13 +328,18 @@ test("two hosts can answer captures in reverse order without exchanging reposito
   const a = project("a");
   const b = project("b");
   await runScenario("reverse model completions", async (s) => {
+    // The scenario's subject is repo ownership under reverse-order
+    // completions, and it needs BOTH passes in flight at once — which is
+    // exactly the stacking the seat gate bounds. The gate is off here so
+    // the scenario keeps testing its subject; the gate's own serialization
+    // is pinned in test/capture/seat-gate.test.ts.
     const left = s.host("left", {
       directory: a,
-      options: { autoCapture: true },
+      options: { autoCapture: true, captureSeatLimit: 0 },
     });
     const right = s.host("right", {
       directory: b,
-      options: { autoCapture: true },
+      options: { autoCapture: true, captureSeatLimit: 0 },
     });
     await left.start();
     await right.start();

@@ -1,0 +1,157 @@
+// One real process on the real auto-capture admission path
+// (configureAutoCapture) against a fake seat that counts concurrent in-flight
+// model calls. The cross-process test spawns these sharing one store root and
+// one seat-events file; the events file is what the test measures. Same shape
+// as the architect's repro child, extended with the seams the gate tests
+// need: the limit/timeout options under test, a retry loop on the turn-cadence
+// trigger (the idle trigger's cooldown is recorded at fire time and not
+// refunded, so a deferred pass retries through cadence, not through another
+// idle event), and a crash mode that kills the process mid-model-call so its
+// claim is orphaned for the TTL to reap.
+//
+// Usage: spawned by test/capture/seat-gate-cross-process.test.ts. Env:
+//   OSI_CHILD_SID, OSI_CHILD_EVENTS, OSI_CHILD_HOLD_MS, OSI_CHILD_REPO,
+//   OSI_CHILD_LIMIT (captureSeatLimit; "default" omits it),
+//   OSI_CHILD_TIMEOUT_MS (captureRequestTimeoutMs),
+//   OSI_CHILD_CADENCE (captureEveryNTurns, default 1 — enables the retry loop),
+//   OSI_CHILD_RETRIES (turn receipts to fire after the first pass; 0 = stop),
+//   OSI_CHILD_RETRY_GAP_MS, OSI_CHILD_CRASH_AFTER_MS (SIGKILL self this many
+//   ms into the model call), OSI_CHILD_DEADLINE_MS.
+// OPENCODE_MEMORY_DIR / OPENCODE_COMMANDS_DIR point at the test's mkdtemp
+// store root, never an operator store.
+
+import { appendFileSync } from "node:fs";
+import { configureAutoCapture } from "../../src/runtime/capture.ts";
+
+const sid = process.env.OSI_CHILD_SID ?? "ses-child";
+const eventsFile = process.env.OSI_CHILD_EVENTS ?? "";
+const holdMs = Number(process.env.OSI_CHILD_HOLD_MS ?? "500");
+const repoDir = process.env.OSI_CHILD_REPO ?? process.cwd();
+const crashAfterMs = Number(process.env.OSI_CHILD_CRASH_AFTER_MS ?? "0");
+const retries = Number(process.env.OSI_CHILD_RETRIES ?? "0");
+const retryGapMs = Number(process.env.OSI_CHILD_RETRY_GAP_MS ?? "300");
+const deadlineMs = Number(process.env.OSI_CHILD_DEADLINE_MS ?? "30000");
+
+let modelCalls = 0;
+let passDone = false;
+let passStarted = false;
+
+function logEvent(ev: "start" | "end", model: string): void {
+  if (!eventsFile) return;
+  appendFileSync(
+    eventsFile,
+    JSON.stringify({ ev, pid: process.pid, sid, model, ts: Date.now() }) + "\n",
+  );
+}
+
+// The fake seat: every generateText call is one capture model call against
+// the shared seat. Start/end brackets are appended to the shared events file;
+// the hold keeps the call in flight long enough for sibling processes to
+// overlap it. Crash mode kills the process mid-call — the claim this process
+// holds is orphaned, and only its TTL can release the seat.
+const host = {
+  subscribedEvents: ["session.execution.succeeded"],
+  turnEndEvents: async function* (signal: AbortSignal) {
+    yield { sessionID: sid };
+    // Park until disposal so the process outlives the pass like a real
+    // resident server would; cleanup() aborts this.
+    await new Promise<void>((resolve) => {
+      if (signal.aborted) return resolve();
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  },
+  readTranscript: async () => [
+    { role: "user" as const, text: "x".repeat(300) },
+    { role: "assistant" as const, text: "y".repeat(300) },
+  ],
+  generateText: async (input: {
+    sessionID: string;
+    model: { providerID: string; id: string };
+    prompt: string;
+    signal: AbortSignal;
+  }) => {
+    modelCalls++;
+    passStarted = true;
+    const modelTag = `${input.model.providerID}/${input.model.id}`;
+    logEvent("start", modelTag);
+    if (crashAfterMs > 0) {
+      // A crash the gate must survive: no cleanup, no release, no end event.
+      setTimeout(() => process.kill(process.pid, "SIGKILL"), crashAfterMs);
+    }
+    try {
+      await new Promise((resolve) => setTimeout(resolve, holdMs));
+      input.signal.throwIfAborted();
+      // A zero-candidate answer: the pass runs to completion without any
+      // store write, so the measurement is about admission, not storage.
+      return "[]";
+    } finally {
+      logEvent("end", modelTag);
+      passDone = true;
+    }
+  },
+  defaultModel: () => null,
+};
+
+const options: Record<string, unknown> = {
+  autoCapture: true,
+  captureModel: "fake/seat",
+};
+const limitOpt = process.env.OSI_CHILD_LIMIT;
+if (limitOpt !== undefined && limitOpt !== "default") {
+  options.captureSeatLimit = Number(limitOpt);
+}
+const timeoutOpt = process.env.OSI_CHILD_TIMEOUT_MS;
+if (timeoutOpt !== undefined) {
+  options.captureRequestTimeoutMs = Number(timeoutOpt);
+}
+if (retries > 0) options.captureEveryNTurns = 1;
+
+const capture = configureAutoCapture(host as never, options, {
+  instanceDir: repoDir,
+  gateContext: (sessionID?: string) => ({
+    liveRoot: repoDir,
+    evidenceCalls: [],
+    hasGateCheck: false,
+    ...(sessionID ? { sessionID } : {}),
+  }),
+  guarded: async (_name: string, fn: () => Promise<void>) => {
+    await fn();
+  },
+});
+
+// The turn-end loop awaits each pass inline, so by the time the seat fake has
+// finished and returned, this process's pass is complete or nearly so. When
+// retries are configured, the first pass was the idle trigger's — and its
+// cooldown is not refunded — so the retry loop fires turn-cadence receipts
+// (no time cooldown: the counter is the cadence) until a pass completes.
+const deadline = Date.now() + deadlineMs;
+if (retries > 0 && capture.onTurnCapture) {
+  for (let i = 0; i < retries && !passDone && Date.now() < deadline; i++) {
+    await new Promise((resolve) => setTimeout(resolve, retryGapMs));
+    if (passDone || Date.now() >= deadline) break;
+    await capture.onTurnCapture(sid, {
+      sessionID: sid,
+      messageID: `${sid}-receipt-${i}`,
+      input: 1,
+      read: 0,
+      write: 0,
+      output: 1,
+    });
+  }
+} else {
+  while (!passDone && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+await new Promise((resolve) => setTimeout(resolve, 150));
+await capture.cleanup?.();
+
+console.log(
+  JSON.stringify({
+    pid: process.pid,
+    sid,
+    modelCalls,
+    passStarted,
+    passDone,
+  }),
+);
