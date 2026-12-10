@@ -15,6 +15,10 @@ import {
 } from "./payload.ts";
 import type { DroppedEvidenceWrites } from "../telemetry/record.ts";
 import type { CaptureDropReason } from "../host/capture.ts";
+import {
+  CAPTURE_REFUSAL_REASONS,
+  type CaptureRefusalReason,
+} from "../capture/refusal.ts";
 import { EVICT_MIN_RIDES } from "./store-summary.ts";
 import { harnessActivityLines, type HarnessActivity } from "./harness-stats.ts";
 
@@ -181,6 +185,25 @@ const CAPTURE_DROP_LINES: Record<CaptureDropReason, string> = {
 };
 
 /**
+ * One rendering per provider-refusal reason, keyed by the shared
+ * `CaptureRefusalReason` union so a new code without a line is a type error —
+ * the enumeration test repeats the check at runtime. The permanent classes
+ * name the suspension in the user's words — this replaces the "on, last
+ * outcome capture_threw" line that read healthy for a capture whose model
+ * refuses every call — and the transient class names the retry.
+ */
+const CAPTURE_REFUSAL_LINES: Record<CaptureRefusalReason, string> = {
+  quota_exhausted:
+    "quota_exhausted — capture is off for this session because the provider refused the call: the model's quota is exhausted; attempts stop until the session's model changes",
+  auth_failed:
+    "auth_failed — capture is off for this session because the provider refused the call: the provider would not accept the credentials; attempts stop until the session's model changes",
+  model_unavailable:
+    "model_unavailable — capture is off for this session because the provider refused the call: the model is not available; attempts stop until the session's model changes",
+  rate_limited:
+    "rate_limited — the provider rate-limited the capture call; capture backs off for a window and retries rather than suspending for the session",
+};
+
+/**
  * AUTO-CAPTURE line: the chat-facing answer to "is capture off,
  * misconfigured, armed-but-inert, or alive?" — the states the evidence file
  * distinguishes, surfaced so a user never has to read a logfmt file to learn
@@ -234,6 +257,24 @@ function captureStateLines(c: CaptureHealth): string[] {
         (c.cutPasses ?? 0) > 0
           ? ` — ${c.cutPasses} cut pass${c.cutPasses === 1 ? "" : "es"} in the window (started, no completion)`
           : "";
+      // A classified provider refusal names its condition instead of the
+      // generic outcome line: the newest terminal is what the user reads, so
+      // a suspended capture must not render "on, last outcome capture_threw".
+      // The recency guard is the generic line's: a start newer than the
+      // refusal — a pass already running, e.g. for a resumed model — outranks
+      // it.
+      if (
+        c.lastTerminal &&
+        (!c.lastStarted || c.lastTerminal.at >= c.lastStarted) &&
+        (CAPTURE_REFUSAL_REASONS as readonly string[]).includes(
+          c.lastTerminal.reason,
+        )
+      )
+        return [
+          `  auto-capture: ${
+            CAPTURE_REFUSAL_LINES[c.lastTerminal.reason as CaptureRefusalReason]
+          }`,
+        ];
       if (
         c.lastTerminal &&
         (!c.lastStarted || c.lastTerminal.at >= c.lastStarted)

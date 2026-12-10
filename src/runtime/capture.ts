@@ -79,7 +79,15 @@ import {
   MAX_FINDING_CITATION_CHARS,
   MAX_FINDING_COMMAND_CHARS,
 } from "../capture/prompt.ts";
-import { sessionModel } from "../capture/session-model.ts";
+import {
+  classifyProviderRefusal,
+  PERMANENT_REFUSAL_REASONS,
+  type CaptureRefusalReason,
+} from "../capture/refusal.ts";
+import {
+  sessionModel,
+  type SessionModelRef,
+} from "../capture/session-model.ts";
 import {
   flattenTranscript,
   splitTranscript,
@@ -216,6 +224,66 @@ export function resetTurnCadenceState(): void {
   turnCadenceState.clear();
 }
 
+// Provider-refusal suppression, module-level like the cooldown map above:
+// setup runs for more than one location, and a per-closure map would let a
+// second registration retry a model the first one just proved dead. Keyed by
+// session; the entry names the resolved ref that was refused, so a session
+// that moves to a different model resumes instead of inheriting the old
+// verdict — the ref change IS the resume trigger.
+interface RefusalEntry {
+  ref: string;
+  reason: CaptureRefusalReason;
+  at: number;
+}
+const refusedModels = new Map<string, RefusalEntry>();
+
+// A rate limit is the one class that retries on its own: the backoff window
+// reuses the cooldown's, the only backoff window this repo has.
+const RATE_LIMIT_BACKOFF_MS = CAPTURE_COOLDOWN_MS;
+
+function rememberRefusal(sid: string, entry: RefusalEntry): void {
+  // Sessions churn and a long-lived server must not grow one entry per
+  // session forever; oldest-inserted go first (the cooldown's rule).
+  if (refusedModels.size > 2000) {
+    for (const k of [...refusedModels.keys()].slice(0, 1000))
+      refusedModels.delete(k);
+  }
+  refusedModels.set(sid, entry);
+}
+
+/**
+ * True when this pass must not reach the model for this (session, ref): a
+ * permanent refusal stops attempts until the resolved ref changes; a rate
+ * limit backs off for the window and retries. The entry is dropped when the
+ * session's model moves or the window expires, so the resume triggers are
+ * the ref change and the clock, never a guess.
+ */
+function refusalSuppresses(
+  sid: string,
+  model: SessionModelRef,
+  now: number,
+): boolean {
+  const entry = refusedModels.get(sid);
+  if (!entry) return false;
+  if (entry.ref !== `${model.providerID}/${model.id}`) {
+    // A different model is a different condition: the old verdict does not
+    // transfer, and the entry is stale the moment the ref moves.
+    refusedModels.delete(sid);
+    return false;
+  }
+  if (PERMANENT_REFUSAL_REASONS.includes(entry.reason)) return true;
+  if (now - entry.at < RATE_LIMIT_BACKOFF_MS) return true;
+  // The window expired and the retry is owed; the stale entry must not
+  // survive into the next refusal's bookkeeping.
+  refusedModels.delete(sid);
+  return false;
+}
+
+/** Clear the refusal suppression (tests; also what a process restart does). */
+export function resetCaptureRefusals(): void {
+  refusedModels.clear();
+}
+
 export function configureAutoCapture(
   host: MemoryCaptureHost,
   options: Record<string, unknown>,
@@ -314,6 +382,15 @@ export function configureAutoCapture(
       type CapturePass = {
         request: ReturnType<typeof createCaptureRequest>;
         started: boolean;
+        /** The resolved model, once resolution finished. The refusal writer
+         * keys its suppression state by it, so the entry names the ref that
+         * was actually refused. */
+        model?: SessionModelRef;
+        /** True from the moment the provider call starts until it returns:
+         * the catch site treats an error as a provider refusal only while
+         * this is set, so a preparation failure never suspends a healthy
+         * model. */
+        inProviderCall?: boolean;
       };
       async function runPass(
         sid: string,
@@ -360,10 +437,23 @@ export function configureAutoCapture(
             pass,
           );
         } catch (error) {
+          // Classify BEFORE the bucket decision: a provider refusal names
+          // its own condition; an error that matches no pattern stays in
+          // capture_threw, and only a classified refusal may suppress.
+          const mirrored =
+            error instanceof CaptureRequestError ? "" : safeErrorMessage(error);
+          // Only what the provider call itself threw is a provider refusal:
+          // a transcript-read or preparation failure never reached the
+          // provider, and blaming its credentials for that would suspend a
+          // healthy model for the session.
+          const refusal =
+            !pass.inProviderCall || error instanceof CaptureRequestError
+              ? null
+              : classifyProviderRefusal(mirrored);
           reason =
             error instanceof CaptureRequestError
               ? error.reason
-              : "capture_threw";
+              : (refusal ?? "capture_threw");
           // Include preparation failures, even when generation never started.
           await recordBestEffort(
             "auto_capture_refused",
@@ -373,16 +463,27 @@ export function configureAutoCapture(
               reason,
               ...(error instanceof CaptureRequestError
                 ? {}
-                : { error: safeErrorMessage(error) }),
+                : { error: mirrored }),
             },
             true,
             sid,
             gate.evidenceContext,
           );
+          if (refusal && pass.model) {
+            // The suppression is keyed to the ref that was actually refused:
+            // the session resumes when its model ref changes, and never on a
+            // guess. Recorded before the compaction rethrow below, so the
+            // state survives the trigger that rethrows.
+            rememberRefusal(sid, {
+              ref: `${pass.model.providerID}/${pass.model.id}`,
+              reason: refusal,
+              at: Date.now(),
+            });
+          }
           if (!(error instanceof CaptureRequestError)) {
             if (trigger === "compaction") throw error;
             console.warn(
-              `[opencode-self-improvement] auto-capture (${trigger}) hook failed (ignored): ${safeErrorMessage(error)}`,
+              `[opencode-self-improvement] auto-capture (${trigger}) hook failed (ignored): ${mirrored}`,
             );
           }
         } finally {
@@ -475,6 +576,9 @@ export function configureAutoCapture(
           modelRef ??
           sessionModel(sid) ??
           (await pass.request.run(() => host.defaultModel?.(sid)));
+        // The resolved ref rides the pass: the refusal writer in runPass keys
+        // the suppression state by it.
+        pass.model = model ?? undefined;
         // Ownership is frozen, but the transcript has not been read yet.
         if (bindingChanged()) return;
         const modelTag = model ? `${model.providerID}/${model.id}` : undefined;
@@ -509,6 +613,11 @@ export function configureAutoCapture(
           );
           return;
         }
+        // A refusal already on file for this resolved model stops the pass
+        // before any transcript read: re-mining the context to ask the same
+        // model that just refused is the waste the refusal state exists to
+        // prevent, and the one refusal on file already names the condition.
+        if (refusalSuppresses(sid, model, Date.now())) return;
         // the signal gate. The PORT moved it AFTER the context read
         // (the POC ran it before): a user-stated spec with no tool activity
         // is exactly the hint channel and must not be skipped, and
@@ -709,6 +818,11 @@ export function configureAutoCapture(
           sid,
           captureGate.evidenceContext,
         );
+        // The flag the catch site reads: set immediately before the call,
+        // cleared the moment it returns, so an error thrown after a healthy
+        // answer is not a refusal either. run() throws nothing but
+        // CaptureRequestError outside the callback.
+        pass.inProviderCall = true;
         const text = await pass.request.run((signal) =>
           generateText({
             sessionID: sid,
@@ -717,6 +831,7 @@ export function configureAutoCapture(
             signal,
           }),
         );
+        pass.inProviderCall = false;
         pass.request.finish();
         // bill our own call. `generate.text` resolves to `{ text }` and
         // nothing else — no `usage`, no `tokens` (probed against the running

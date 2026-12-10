@@ -92,7 +92,10 @@ allowance while still having a request deadline; a bounded host must explicitly
 cancel unfinished background work when it exits. An answered pass finishes writing.
 
 Every started model pass writes `auto_capture_finish` with `completed`,
-`request_timeout`, `host_cancelled`, `host_shutdown`, or `capture_threw`. A completed
+`request_timeout`, `host_cancelled`, `host_shutdown`, `capture_threw`, or one
+of the four classified provider-refusal reasons (`quota_exhausted`,
+`auth_failed`, `model_unavailable`, `rate_limited`; enumerated in [auto-capture
+evidence](auto-capture-evidence.md)). A completed
 pass may still yield zero accepted memories. Refusals before model admission have
 an `auto_capture_refused` reason; queue overflow and unavailable subscriptions are
 reported as skips. Evidence remains best-effort on unwritable disks. Status uses

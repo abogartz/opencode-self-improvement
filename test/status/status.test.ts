@@ -28,6 +28,7 @@ import {
   CAPTURE_DISABLED_REASONS,
   CAPTURE_DROP_REASONS,
 } from "../../src/host/capture.ts";
+import { CAPTURE_REFUSAL_REASONS } from "../../src/capture/refusal.ts";
 import {
   cacheHealth,
   cacheRate,
@@ -1639,6 +1640,66 @@ describe("captureHealth host drop reasons", () => {
       "  auto-capture: unknown — no plugin_load heartbeat in the evidence files (plugin never loaded here?)",
       "  auto-capture: queue_full — the capture queue was full, so a delivered turn was dropped before a pass began; last lost 10m ago",
     ]);
+  });
+});
+
+describe("captureHealth provider-refusal terminals", () => {
+  const nowMs = Date.now();
+  const at = (sec: number) => new Date(nowMs - sec * 1000).toISOString();
+  const heartbeat = formatLine({
+    ev: "plugin_load",
+    ts: at(120),
+    capture: "on",
+  });
+  const refused = (sec: number, session: string, reason: string) =>
+    formatLine({ ev: "auto_capture_refused", ts: at(sec), session, reason });
+  const start = (sec: number, sid: string) =>
+    formatLine({
+      ev: "auto_capture_start",
+      ts: at(sec),
+      sid,
+      trigger: "turn",
+    });
+
+  test("every declared refusal reason has its own rendering", () => {
+    // Enumeration over the shared list: a code added without a rendering
+    // fails here instead of borrowing a stranger's line.
+    const rendered = CAPTURE_REFUSAL_REASONS.map((reason) => {
+      const lines = captureLines(
+        captureHealth([heartbeat, refused(10, "ses_a", reason)], 30, nowMs),
+      );
+      const line = lines.at(-1) ?? "";
+      expect(line).toContain(reason);
+      return line;
+    });
+    expect(new Set(rendered).size).toBe(CAPTURE_REFUSAL_REASONS.length);
+  });
+
+  test("a refusal terminal replaces the outcome line with the suspension", () => {
+    const h = captureHealth(
+      [heartbeat, refused(10, "ses_a", "quota_exhausted")],
+      30,
+      nowMs,
+    );
+    expect(h.lastTerminal).toEqual({ at: at(10), reason: "quota_exhausted" });
+    const lines = captureLines(h);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("capture is off for this session");
+    expect(lines[0]).not.toContain("last outcome");
+  });
+
+  test("a refusal older than a newer start does not suspend the display", () => {
+    // The recency guard the generic terminal line uses: a pass that started
+    // after the refusal — a resumed model, or another session's healthy
+    // pass — outranks the suspension.
+    const h = captureHealth(
+      [heartbeat, refused(20, "ses_a", "quota_exhausted"), start(5, "ses_a")],
+      30,
+      nowMs,
+    );
+    const lines = captureLines(h);
+    expect(lines.join("\n")).not.toContain("capture is off");
+    expect(lines.join("\n")).toContain("1 refused");
   });
 });
 
