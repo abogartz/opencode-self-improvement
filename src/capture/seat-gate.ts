@@ -86,18 +86,87 @@ function gateDbPath(): string {
 }
 
 /**
- * SQLITE_BUSY means another process's admission transaction is in flight —
- * contention, waited for within the admission budget. Anything else is a
- * mechanism failure the caller fails open on. Same classification as the
- * store lock's: the result code is the truth, not the message.
+ * Is this error "someone else holds the lock — ask again"? The transient
+ * family: SQLITE_BUSY and its extensions (another process's admission
+ * transaction is in flight), plus SQLITE_LOCKED (a table-level lock
+ * conflict — the same "a holder has the lock right now" semantics). Both
+ * are waited for within the admission budget; anything else is a mechanism
+ * failure the caller fails open on.
+ *
+ * Shape-independent on purpose. `node:sqlite` reports every SQLite failure
+ * with the generic name `ERR_SQLITE_ERROR` on `code` and the extended
+ * SQLite number on `errcode` (5 for plain busy, 6 for locked), so the code
+ * check only consumes real `SQLITE_*` names; `bun:sqlite` puts the extended
+ * name on `code` and the number on `errno`. But the Windows build of the
+ * node:sqlite shim delivered neither field: a real busy arrived message-only
+ * and was misrouted to fail-open, admitting a second pass ungated. So when
+ * no code field survives, match the EXACT canonical lock messages —
+ * SQLite's own error strings, identical on every platform — never a
+ * substring: a message that merely contains the phrase is not the lock.
+ * The store lock keeps the code-only classification; this fallback is the
+ * gate's, because the gate's fail-open is a bound violation while the lock's
+ * throw is a named failure.
  */
-function contention(err: unknown): boolean {
-  const e = err as { code?: string; errno?: number; errcode?: number } | null;
+export function contention(err: unknown): boolean {
+  const e = err as {
+    code?: unknown;
+    errno?: unknown;
+    errcode?: unknown;
+    message?: unknown;
+  } | null;
   if (typeof e?.code === "string" && e.code.startsWith("SQLITE_")) {
-    return e.code === "SQLITE_BUSY" || e.code.startsWith("SQLITE_BUSY_");
+    return (
+      e.code === "SQLITE_BUSY" ||
+      e.code.startsWith("SQLITE_BUSY_") ||
+      e.code === "SQLITE_LOCKED"
+    );
   }
-  if (typeof e?.errcode === "number") return (e.errcode & 0xff) === 5;
-  return typeof e?.errno === "number" && (e.errno & 0xff) === 5;
+  if (typeof e?.errcode === "number") {
+    return (e.errcode & 0xff) === 5 || (e.errcode & 0xff) === 6;
+  }
+  if (typeof e?.errno === "number") {
+    return (e.errno & 0xff) === 5 || (e.errno & 0xff) === 6;
+  }
+  return (
+    e?.message === "database is locked" ||
+    e?.message === "database table is locked"
+  );
+}
+
+/**
+ * The full shape of a gate error as reportable text: constructor, the three
+ * fields the classifier reads, own keys, the scrubbed message, and the cause
+ * chain. The failed-open line carries this instead of the bare message, so a
+ * future misroute self-diagnoses from the log: a bare message cannot show
+ * which field was absent when the error was classified. Scrubbed and capped
+ * at the message boundary, like every other mirrored error.
+ */
+export function describeGateError(err: unknown): string {
+  const e = (err ?? {}) as Record<string, unknown>;
+  const parts = [
+    `ctor=${err instanceof Error ? err.constructor.name : typeof err}`,
+    `code=${JSON.stringify(e["code"])}`,
+    `errcode=${JSON.stringify(e["errcode"])}`,
+    `errno=${JSON.stringify(e["errno"])}`,
+  ];
+  let keys: string[];
+  try {
+    keys = Object.keys(e);
+  } catch {
+    keys = [];
+  }
+  parts.push(`own-keys=[${keys.join(",")}]`);
+  parts.push(`message=${JSON.stringify(safeErrorMessage(err))}`);
+  let cause: unknown = e["cause"];
+  for (let depth = 0; cause !== undefined && depth < 2; depth++) {
+    parts.push(
+      `cause[${depth}]=${
+        cause instanceof Error ? cause.constructor.name : typeof cause
+      }(${JSON.stringify(safeErrorMessage(cause))})`,
+    );
+    cause = (cause as Record<string, unknown>)["cause"];
+  }
+  return parts.join("; ");
 }
 
 async function openGateDb(dbPath: string): Promise<DatabaseSync> {
@@ -115,11 +184,23 @@ async function openGateDb(dbPath: string): Promise<DatabaseSync> {
   } catch (err) {
     // SQLite flattens a refused open and drops the errno; name the file and
     // the cause instead (the store lock's lesson: a mystery error reads as
-    // contention, and this is not).
-    const info = err as { code?: string };
-    throw new Error(
+    // contention, and this is not). The original fields ride along on the
+    // wrapped error: the classifier reads code/errcode/errno, and a wrapped
+    // copy stripped of them would misroute a lock to fail-open.
+    const info = err as { code?: string; errno?: number; errcode?: number };
+    const wrapped = new Error(
       `[capture seat gate] cannot open ${dbPath}: [${info.code ?? "SQLITE_CANTOPEN"}] ${(err as Error).message}`,
     );
+    if (info.code !== undefined) {
+      (wrapped as { code?: string }).code = info.code;
+    }
+    if (typeof info.errcode === "number") {
+      (wrapped as { errcode?: number }).errcode = info.errcode;
+    }
+    if (typeof info.errno === "number") {
+      (wrapped as { errno?: number }).errno = info.errno;
+    }
+    throw wrapped;
   }
   try {
     // Before anything that can be refused: SQLite's own wait sleeps inside C
@@ -350,13 +431,25 @@ export async function admitCaptureSeat(
   }
 }
 
+// The release's retry window: a lock met here is sibling passes' admission
+// traffic finishing its transactions — measured in the hundreds of
+// milliseconds under pressure on the Windows runner. The budget covers that
+// window with margin; the common no-lock path returns on the first attempt
+// and pays nothing. Bounded: after exhaustion the claim strands to its TTL,
+// the same recovery a crash gets, and the console names it.
+const RELEASE_RETRY_BUDGET_MS = 500;
+const RELEASE_RETRY_MAX_BACKOFF_MS = 200;
+
 /**
- * Release a claim: one delete by claim id, in the pass's finally. Best-effort
- * by design — a refused release costs the seat a TTL window (the claim
- * expires and the next admission reaps it), which is the same bound a crash
- * gets, so it is named on the console and never fatal. A process with no open
- * connection for the store does NOT open one to release: recreating the file
- * would resurrect a store root the caller may have removed during disposal.
+ * Release a claim: one delete by claim id, in the pass's finally. A lock met
+ * here is retried within the bounded window above — a refused release on the
+ * first attempt costs the seat a TTL window, so one retry pass covers the
+ * pressure a sibling's transaction can put on the delete. Beyond that it is
+ * best-effort by design: a claim that still cannot be released expires on
+ * its own (the next admission reaps it), the same bound a crash gets, so it
+ * is named on the console and never fatal. A process with no open connection
+ * for the store does NOT open one to release: recreating the file would
+ * resurrect a store root the caller may have removed during disposal.
  */
 export async function releaseSeatClaim(claimId: string): Promise<void> {
   let dbPath: string;
@@ -370,12 +463,29 @@ export async function releaseSeatClaim(claimId: string): Promise<void> {
   }
   const db = touchGateDb(dbPath);
   if (!db) return;
-  try {
-    db.prepare("DELETE FROM capture_claims WHERE claim_id = ?").run(claimId);
-  } catch (err) {
-    console.warn(
-      `[opencode-self-improvement] auto-capture seat claim release failed (ignored): ${safeErrorMessage(err)}`,
-    );
+  const started = Date.now();
+  let backoff = MIN_BACKOFF_MS;
+  for (;;) {
+    try {
+      db.prepare("DELETE FROM capture_claims WHERE claim_id = ?").run(claimId);
+      return;
+    } catch (err) {
+      if (!contention(err)) {
+        console.warn(
+          `[opencode-self-improvement] auto-capture seat claim release failed (ignored): ${safeErrorMessage(err)}`,
+        );
+        return;
+      }
+      const remaining = RELEASE_RETRY_BUDGET_MS - (Date.now() - started);
+      if (remaining <= 0) {
+        console.warn(
+          `[opencode-self-improvement] auto-capture seat claim release failed (ignored): ${safeErrorMessage(err)}`,
+        );
+        return;
+      }
+      await sleep(Math.min(backoff, remaining));
+      backoff = Math.min(backoff * 2, RELEASE_RETRY_MAX_BACKOFF_MS);
+    }
   }
 }
 

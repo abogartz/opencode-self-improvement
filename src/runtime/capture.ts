@@ -91,6 +91,7 @@ import {
 } from "../capture/session-model.ts";
 import {
   admitCaptureSeat,
+  describeGateError,
   GLOBAL_SEAT_KEY,
   releaseSeatClaim,
 } from "../capture/seat-gate.ts";
@@ -818,7 +819,11 @@ export function configureAutoCapture(
             // log can be the broken channel) and the evidence mirror, and
             // nothing rethrows: a compaction trigger's rethrow must never
             // see a gate failure.
-            const failure = safeErrorMessage(admission.error);
+            // The full error shape, not the bare message: a misroute must
+            // self-diagnose from this line — which classifier field was
+            // absent is the difference between a lock and a mechanism
+            // failure, and a bare message cannot show it.
+            const failure = describeGateError(admission.error);
             console.warn(
               `[opencode-self-improvement] auto-capture (${trigger}) seat gate failed open (ignored): ${failure}`,
             );

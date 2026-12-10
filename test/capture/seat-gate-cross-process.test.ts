@@ -19,7 +19,13 @@
 //     after (the gate is not wedged).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -87,7 +93,11 @@ interface ChildEnv {
 interface ChildHandle {
   sid: string;
   out: string;
-  done: Promise<{ code: number | null; out: string }>;
+  done: Promise<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    out: string;
+  }>;
   proc: ReturnType<typeof spawn>;
 }
 
@@ -129,8 +139,12 @@ function spawnChild(
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   child.stderr.on("data", (d) => (out += d));
-  const done = new Promise<{ code: number | null; out: string }>((resolve) => {
-    child.on("close", (code) => resolve({ code, out }));
+  const done = new Promise<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    out: string;
+  }>((resolve) => {
+    child.on("close", (code, signal) => resolve({ code, signal, out }));
   });
   return { sid: env.sid, out, done, proc: child };
 }
@@ -159,22 +173,58 @@ async function waitForEvent(
   }
 }
 
+// The runner's kill-and-report: a child that never exits must not eat the
+// test's budget. A hung child used to consume the whole test timeout, and
+// the teardown that follows deletes the store root out from under whatever
+// diagnostics the test still owed. On timeout, kill the unsettled children,
+// report what each emitted and how it died, and resolve with what exited so
+// the assertions and diagnostics run with the full picture. The kill shows
+// up as a signal-bearing exit in the report, never as a silent gap.
 async function allSettledOrTimeout(
   children: ChildHandle[],
   timeoutMs: number,
-): Promise<Array<{ code: number | null; out: string }>> {
+): Promise<
+  Array<{ code: number | null; signal: NodeJS.Signals | null; out: string }>
+> {
+  type Settled = {
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    out: string;
+  };
+  const settled: (Settled | undefined)[] = children.map(() => undefined);
+  const donePromises = children.map((c, i) =>
+    c.done.then((r) => {
+      settled[i] = r;
+      return r;
+    }),
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error("runner timeout: a child did not exit")),
-      timeoutMs,
-    );
+    timer = setTimeout(() => reject(new Error("runner timeout")), timeoutMs);
   });
   try {
-    return await Promise.race([
-      Promise.all(children.map((c) => c.done)),
-      timeout,
-    ]);
+    return await Promise.race([Promise.all(donePromises), timeout]);
+  } catch {
+    const hung = children
+      .map((c, i) => ({ c, i }))
+      .filter(({ i }) => settled[i] === undefined);
+    for (const { c } of hung) {
+      console.log(
+        `runner: killing a child that did not exit (sid=${c.sid}, pid=${c.proc.pid})`,
+      );
+      c.proc.kill("SIGKILL");
+    }
+    // A SIGKILL always produces a close, so the kills land quickly; if one
+    // does not, the placeholder below still reports the gap.
+    await Promise.allSettled(donePromises);
+    return children.map(
+      (c, i) =>
+        settled[i] ?? {
+          code: null,
+          signal: null,
+          out: `(no output; the runner killed this child at ${timeoutMs}ms)`,
+        },
+    );
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -209,12 +259,20 @@ describe("cross-process seat gate", () => {
           // serialized queue: three 400 ms holds plus backoff overshoot
           // still fit the 2000 ms budget a pass waits with.
           timeoutMs: 4000,
+          // Budget ladder: the child self-exits at 15 s (naming itself in
+          // the summary), the runner kills and reports at 20 s, the test
+          // timeout is 30 s — so a hung child is always reported before the
+          // test dies and its store root gets torn down mid-diagnostics.
+          deadlineMs: 15_000,
         }),
       );
       // Stagger so all K passes are inside the seat hold window together.
       if (i < K - 1) await sleep(150);
     }
-    const results = await allSettledOrTimeout(children, 60_000);
+    // The runner budget stays below the test timeout: a hung child gets
+    // killed and named in the report before the test itself can die and
+    // tear the store root down mid-diagnostics.
+    const results = await allSettledOrTimeout(children, 20_000);
     const events = readEvents(eventsFile);
     const starts = events.filter((e) => e.ev === "start");
     const peak = peakConcurrency(events);
@@ -240,7 +298,17 @@ describe("cross-process seat gate", () => {
           skipped.push(line.slice(0, 160));
         }
       }
-      const gateDb = join(root, "memory", ".capture-gate.sqlite");
+      // The store root's state at dump time: "root gone" and "file gone"
+      // read differently, and a dump that runs after the root was deleted
+      // reports an empty file where the children's own records are not
+      // empty — the listings tell those apart.
+      const rootExists = existsSync(root);
+      const rootListing = rootExists ? readdirSync(root).sort() : [];
+      const memoryDir = join(root, "memory");
+      const memoryListing = existsSync(memoryDir)
+        ? readdirSync(memoryDir).sort()
+        : [];
+      const gateDb = join(memoryDir, ".capture-gate.sqlite");
       let finalClaims: unknown = "no gate db file";
       if (existsSync(gateDb)) {
         const db = new DatabaseSync(gateDb, { readOnly: true });
@@ -262,6 +330,16 @@ describe("cross-process seat gate", () => {
             skippedLines: skipped,
             peak,
             starts: starts.length,
+            rootExists,
+            rootListing,
+            memoryListing,
+            eventsFileExists: existsSync(eventsFile),
+            children: results.map((r, i) => ({
+              sid: children[i]?.sid,
+              code: r.code,
+              signal: r.signal,
+              outTail: r.out.slice(-300),
+            })),
             summaries,
             finalClaims,
           }),
@@ -292,7 +370,10 @@ describe("cross-process seat gate", () => {
       );
       if (i < K - 1) await sleep(150);
     }
-    const results = await allSettledOrTimeout(children, 60_000);
+    // The runner budget stays below the test timeout: a hung child gets
+    // killed and named in the report before the test itself can die and
+    // tear the store root down mid-diagnostics.
+    const results = await allSettledOrTimeout(children, 20_000);
     const events = readEvents(eventsFile);
     const starts = events.filter((e) => e.ev === "start");
     const peak = peakConcurrency(events);
@@ -326,7 +407,10 @@ describe("cross-process seat gate", () => {
       );
       if (i < K - 1) await sleep(150);
     }
-    const results = await allSettledOrTimeout(children, 60_000);
+    // The runner budget stays below the test timeout: a hung child gets
+    // killed and named in the report before the test itself can die and
+    // tear the store root down mid-diagnostics.
+    const results = await allSettledOrTimeout(children, 20_000);
     const events = readEvents(eventsFile);
     const peak = peakConcurrency(events);
     expect(peak).toBeLessThanOrEqual(1);
