@@ -13,6 +13,20 @@ export interface SessionModelRef {
   id: string;
 }
 
+/**
+ * The ONE derivation of a resolved model's ref string. Three consumers carry
+ * this exact format — the evidence `model=` tag on every capture line, the
+ * refusal entry's `ref` (compared when the suppression check decides whether
+ * a session resumed), and the cross-process seat gate's key — so the format
+ * lives here, once, and each consumer formats the SAME frozen resolved ref
+ * through it. Re-deriving from a second source (a re-resolved registry entry,
+ * a config string) drifts under registry churn: the gate would admit under
+ * one key while the call goes to another seat.
+ */
+export function modelRefTag(model: SessionModelRef): string {
+  return `${model.providerID}/${model.id}`;
+}
+
 const lastModel = new Map<string, SessionModelRef>();
 
 /**

@@ -83,6 +83,8 @@ At turn-end and compaction, auto-capture can use a model call to propose up to `
 
 It also fires mid-session, on a cadence: after `captureEveryNTurns` usage receipts that are new to the session's accounting have counted, a capture pass runs. The default is 5 — the cadence the knob was benchmarked at, in issue #666. What counts as one receipt differs by adapter, so 5 is not 5 turns on any of them. The full row, including how to turn the trigger off (`0`, on every adapter), is in [docs/reference/options.md](docs/reference/options.md).
 
+`captureSeatLimit` (default `1`) bounds how many capture passes may hold opencode's one capture seat at once — the seat key is a constant, not derived from a model or a provider, so every session and every capture model in the store competes for the same seat, and a dual-model session never uses more than one at a time. Counted across every process sharing the store. A pass that finds the seat busy waits its own admission budget and then defers — the session's window is kept and a later trigger runs the pass, so no work is lost. Set it to `0` for the unbounded behavior.
+
 Auto-capture is on by default and sends conversation content to your configured model — reasoning excluded, credentials best-effort scrubbed — until you set `autoCapture` to `false`. When the inherited model refuses the call — quota, auth, or availability — capture stops for that session and `memory_status` names the refusal instead of reading healthy.
 
 ```json

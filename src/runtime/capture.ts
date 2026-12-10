@@ -85,9 +85,16 @@ import {
   type CaptureRefusalReason,
 } from "../capture/refusal.ts";
 import {
+  modelRefTag,
   sessionModel,
   type SessionModelRef,
 } from "../capture/session-model.ts";
+import {
+  admitCaptureSeat,
+  describeGateError,
+  GLOBAL_SEAT_KEY,
+  releaseSeatClaim,
+} from "../capture/seat-gate.ts";
 import {
   flattenTranscript,
   splitTranscript,
@@ -265,7 +272,7 @@ function refusalSuppresses(
 ): boolean {
   const entry = refusedModels.get(sid);
   if (!entry) return false;
-  if (entry.ref !== `${model.providerID}/${model.id}`) {
+  if (entry.ref !== modelRefTag(model)) {
     // A different model is a different condition: the old verdict does not
     // transfer, and the entry is stale the moment the ref moves.
     refusedModels.delete(sid);
@@ -283,6 +290,23 @@ function refusalSuppresses(
 export function resetCaptureRefusals(): void {
   refusedModels.clear();
 }
+
+// Seat-gate bounds. The claim TTL must exceed the request deadline that
+// bounds a legitimate hold: the request timer starts at runPass, before the
+// gate, and the claim is inserted after it, so TTL = request timeout + margin
+// covers the model call with room for clock steps and transaction delays.
+// Never tighten the margin below zero: a TTL shorter than the request timeout
+// expires a LIVE holder's claim mid-call and a sibling admits under it — the
+// seat runs 2, and no single-process test ever sees it. The legitimate-hold
+// test pins this bound.
+const SEAT_GATE_TTL_MARGIN_MS = 5_000;
+
+// The admission wait gets its OWN budget — a named fraction of the request
+// timeout — because the request timer starts at runPass, before the gate. A
+// wait charged against that deadline would eat the model call's budget and
+// turn contention into request_timeout refusals. The remainder still covers
+// the known-rows read and the call itself.
+const SEAT_ADMISSION_WAIT_FRACTION = 0.5;
 
 export function configureAutoCapture(
   host: MemoryCaptureHost,
@@ -349,6 +373,30 @@ export function configureAutoCapture(
       );
     }
     const modelRef = omitted ? null : parseModelRef(captureModelOpt);
+    // Cross-process seat gate: the bound on concurrent capture passes per
+    // seat across EVERY process sharing this store root. Default 1 — the
+    // owner's shape is three terminals on one local seat. 0 is unlimited
+    // (today's behavior, the gate never touches the database). The gate keys
+    // on the resolved model ref and applies uniformly: no endpoint is ever
+    // classified, because the plugin layer cannot see one. An explicit but
+    // INVALID value disables the gate with one startup warning rather than
+    // guessing — the gate's failure mode must never be "capture stops", so
+    // invalid means unlimited, the same direction a mechanism failure takes.
+    const seatLimitRaw = options.captureSeatLimit;
+    const seatLimitValue =
+      typeof seatLimitRaw === "number" ||
+      (typeof seatLimitRaw === "string" && seatLimitRaw.trim() !== "")
+        ? Number(seatLimitRaw)
+        : Number.NaN;
+    const seatLimitValid =
+      Number.isSafeInteger(seatLimitValue) && seatLimitValue >= 0;
+    const captureSeatLimit =
+      seatLimitRaw === undefined ? 1 : seatLimitValid ? seatLimitValue : 0;
+    if (seatLimitRaw !== undefined && !seatLimitValid) {
+      console.warn(
+        `[opencode-self-improvement] captureSeatLimit ${JSON.stringify(seatLimitRaw)} is not a non-negative integer; the cross-process seat gate is off (every capture pass runs ungated).`,
+      );
+    }
     if (!omitted && !modelRef) {
       // Invalid explicit model: skip registering the whole subscription
       // rather than guess (and warn once, at setup).
@@ -391,6 +439,11 @@ export function configureAutoCapture(
          * this is set, so a preparation failure never suspends a healthy
          * model. */
         inProviderCall?: boolean;
+        /** The seat claim this pass holds, once admitted through the
+         * cross-process gate. Released in the finally below — on every exit
+         * path, including a throw, so a claim is never stranded on a pass
+         * that ended. */
+        seatClaim?: string;
       };
       async function runPass(
         sid: string,
@@ -475,7 +528,7 @@ export function configureAutoCapture(
             // guess. Recorded before the compaction rethrow below, so the
             // state survives the trigger that rethrows.
             rememberRefusal(sid, {
-              ref: `${pass.model.providerID}/${pass.model.id}`,
+              ref: modelRefTag(pass.model),
               reason: refusal,
               at: Date.now(),
             });
@@ -488,6 +541,12 @@ export function configureAutoCapture(
           }
         } finally {
           pass.request.finish();
+          if (pass.seatClaim !== undefined) {
+            // Release the seat claim on EVERY exit path — completion, skip,
+            // throw — so a finished pass never costs the seat a TTL window.
+            // Best-effort inside: a refused release expires on its own.
+            await releaseSeatClaim(pass.seatClaim);
+          }
           if (pass.started)
             await recordBestEffort(
               "auto_capture_finish",
@@ -581,7 +640,7 @@ export function configureAutoCapture(
         pass.model = model ?? undefined;
         // Ownership is frozen, but the transcript has not been read yet.
         if (bindingChanged()) return;
-        const modelTag = model ? `${model.providerID}/${model.id}` : undefined;
+        const modelTag = model ? modelRefTag(model) : undefined;
         // an instance with no workspace cannot say which repository the
         // mined rows belong to, and rows with no owner are exactly what the
         // store refuses. Skip BEFORE the model call — no tokens spent on a
@@ -702,6 +761,100 @@ export function configureAutoCapture(
             captureGate.evidenceContext,
           );
           return; // too thin to mine reliably
+        }
+        // The cross-process seat gate. Every decision above is in-process:
+        // this pass can still wait for a seat the OTHER processes of this
+        // store root are already using. The key is a CONSTANT — one seat
+        // for the whole install: every session and every capture model in
+        // the store root competes for the same claim, so a dual-model
+        // session consumes no more than one concurrent pass. No endpoint is
+        // classified — with a constant key there is nothing to classify.
+        // The evidence model= lines keep the resolved ref (modelTag); the
+        // gate no longer consumes it. Placement is after every skip
+        // decision — a deduped, cooled-down, suspended, model-less, or thin
+        // pass returns above and cannot consume a slot — and before the
+        // auto_capture_start receipt: the receipt still means exactly one
+        // thing, the pass reached the model call, and a gated pass must not
+        // write it. A deferred pass keeps its window: the cursor advances
+        // only on a completed pass, so the next trigger mines everything
+        // since the last real pass. The condition is the limit alone: the
+        // no-model skip above guarantees a resolved model, and the key does
+        // not read it.
+        if (captureSeatLimit > 0) {
+          const seatWaitBudgetMs = Math.floor(
+            requestTimeoutMs * SEAT_ADMISSION_WAIT_FRACTION,
+          );
+          const admission = await admitCaptureSeat({
+            seatKey: GLOBAL_SEAT_KEY,
+            limit: captureSeatLimit,
+            ttlMs: requestTimeoutMs + SEAT_GATE_TTL_MARGIN_MS,
+            waitBudgetMs: seatWaitBudgetMs,
+            signal: pass.request.signal,
+            onWaitStart: (holders) => {
+              // The named line at WAIT START, not at the deferral's end: a
+              // pass that passed every skip and is now waiting for a seat
+              // would otherwise be byte-identical to a pass cut before the
+              // model call. It lands whether the wait ends admitted or
+              // deferred — the start receipt that follows an admitted wait
+              // is what tells the two apart.
+              recordSyncBestEffort(
+                "auto_capture_deferred",
+                {
+                  session: sid,
+                  trigger,
+                  model: modelTag,
+                  wait_ms: seatWaitBudgetMs,
+                  ...(holders !== undefined ? { holders } : {}),
+                },
+                true,
+                sid,
+                captureGate.evidenceContext,
+              );
+            },
+          });
+          if (admission.outcome === "failed_open") {
+            // Fail open: the gate mechanism is down, so the pass runs UNGATED
+            // — today's behavior — and the degradation is named. One
+            // rendering feeds the console (the primary trace: the evidence
+            // log can be the broken channel) and the evidence mirror, and
+            // nothing rethrows: a compaction trigger's rethrow must never
+            // see a gate failure.
+            // The full error shape, not the bare message: a misroute must
+            // self-diagnose from this line — which classifier field was
+            // absent is the difference between a lock and a mechanism
+            // failure, and a bare message cannot show it.
+            const failure = describeGateError(admission.error);
+            console.warn(
+              `[opencode-self-improvement] auto-capture (${trigger}) seat gate failed open (ignored): ${failure}`,
+            );
+            await recordBestEffort(
+              "auto_capture_gate_failed",
+              {
+                session: sid,
+                trigger,
+                model: modelTag,
+                reason: "gate_unavailable",
+                error: failure,
+              },
+              true,
+              sid,
+              captureGate.evidenceContext,
+            );
+          } else if (admission.outcome === "deferred") {
+            // The wait budget ran out (or the request died). Return with the
+            // cursor untouched — no work is lost, the window waits for the
+            // next trigger. The cooldown is NOT refunded: it was recorded at
+            // fire time, and refunding it would re-open event-loop churn.
+            return;
+          } else {
+            pass.seatClaim = admission.claimId;
+          }
+          // Both continuing paths awaited inside the gate block — the wait
+          // itself, or the fail-open rendering — and this is a new await
+          // between bindCapture and the receipts: a session.moved during it
+          // must not stamp the start and cost lines into the NEW repo's
+          // evidence. Same recheck as after the transcript read.
+          if (bindingChanged()) return;
         }
         // how stale is a capture? Distance from the newest message of
         // the mined transcript to this instant - measured on whatever the
