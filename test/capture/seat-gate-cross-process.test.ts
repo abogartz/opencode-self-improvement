@@ -22,6 +22,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
@@ -218,6 +219,56 @@ describe("cross-process seat gate", () => {
     const starts = events.filter((e) => e.ev === "start");
     const peak = peakConcurrency(events);
     const summaries = results.map(childSummary);
+    // Diagnostics dump: one JSON line in the log, whether this test passes
+    // or fails, and read-only and best-effort — a diagnostics error must
+    // never fail the test. The pieces map to the three suspects: the per-
+    // child claim timeline (claimFirstSeenTs/claimGoneTs/claimTransitions
+    // in each summary) separates a real double admission (overlapping claim
+    // intervals in the database) from a clean database with an overlapping
+    // or tied event timeline; the raw-vs-parsed line counts and the skipped
+    // lines catch a corrupted event line the sweep silently drops; the
+    // final claims table catches a release that never ran (stranded rows).
+    try {
+      const rawLines = existsSync(eventsFile)
+        ? readFileSync(eventsFile, "utf8").split("\n").filter(Boolean)
+        : [];
+      const skipped: string[] = [];
+      for (const line of rawLines) {
+        try {
+          JSON.parse(line);
+        } catch {
+          skipped.push(line.slice(0, 160));
+        }
+      }
+      const gateDb = join(root, "memory", ".capture-gate.sqlite");
+      let finalClaims: unknown = "no gate db file";
+      if (existsSync(gateDb)) {
+        const db = new DatabaseSync(gateDb, { readOnly: true });
+        try {
+          finalClaims = db
+            .prepare(
+              "SELECT seat_key, holder_pid, claim_id, acquired_at, expires_at FROM capture_claims",
+            )
+            .all();
+        } finally {
+          db.close();
+        }
+      }
+      console.log(
+        "SEAT-GATE-DIAG " +
+          JSON.stringify({
+            rawLines: rawLines.length,
+            parsedLines: events.length,
+            skippedLines: skipped,
+            peak,
+            starts: starts.length,
+            summaries,
+            finalClaims,
+          }),
+      );
+    } catch (diagErr) {
+      console.log("SEAT-GATE-DIAG failed: " + String(diagErr).slice(0, 200));
+    }
     expect(starts.length).toBe(K);
     expect(peak).toBeLessThanOrEqual(1);
     for (const s of summaries) {

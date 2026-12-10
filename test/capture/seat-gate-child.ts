@@ -22,7 +22,9 @@
 // OPENCODE_MEMORY_DIR / OPENCODE_COMMANDS_DIR point at the test's mkdtemp
 // store root, never an operator store.
 
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { configureAutoCapture } from "../../src/runtime/capture.ts";
 
 const sid = process.env.OSI_CHILD_SID ?? "ses-child";
@@ -37,12 +39,100 @@ const deadlineMs = Number(process.env.OSI_CHILD_DEADLINE_MS ?? "30000");
 let modelCalls = 0;
 let passDone = false;
 let passStarted = false;
+let startTs: number | null = null;
+let endTs: number | null = null;
+
+// Diagnostics state, riding in the summary JSON: warnings captured from the
+// production path, and a claim-table timeline read from the gate database.
+// Both are best-effort — nothing here may throw into the pass under test.
+const warns: string[] = [];
+const origWarn = console.warn.bind(console);
+const origError = console.error.bind(console);
+console.warn = (...args: unknown[]) => {
+  captureWarn(args);
+  origWarn(...args);
+};
+console.error = (...args: unknown[]) => {
+  captureWarn(args);
+  origError(...args);
+};
+function captureWarn(args: unknown[]): void {
+  if (warns.length >= 20) return;
+  warns.push(
+    args
+      .map((a) => String(a))
+      .join(" ")
+      .slice(0, 300),
+  );
+}
+
+interface ClaimRow {
+  seat_key: string;
+  holder_pid: number;
+  claim_id: string;
+  acquired_at: number;
+  expires_at: number;
+}
+const gateDbPath = process.env.OPENCODE_MEMORY_DIR
+  ? join(process.env.OPENCODE_MEMORY_DIR, ".capture-gate.sqlite")
+  : "";
+const ownPid = process.pid;
+const claimTransitions: Array<{ ts: number; pids: number[] }> = [];
+let claimSnapshotAtAdmission: ClaimRow[] | null = null;
+let claimFirstSeenTs: number | null = null;
+let claimGoneTs: number | null = null;
+let polling = false;
+
+// The claim-table timeline, one read-only sample every 25 ms: when this
+// process's claim first appears (admission, to poll granularity) and first
+// disappears (release, to poll granularity), plus the full claim set at each
+// change. Read-only opens never create the file and never write; a poll that
+// meets a lock or a missing file is skipped — the diagnostics must never
+// change the behavior under test.
+async function pollGateDb(): Promise<void> {
+  if (!gateDbPath || !existsSync(gateDbPath)) return;
+  try {
+    const db = new DatabaseSync(gateDbPath, { readOnly: true });
+    let rows: ClaimRow[];
+    try {
+      rows = db
+        .prepare(
+          "SELECT seat_key, holder_pid, claim_id, acquired_at, expires_at FROM capture_claims",
+        )
+        .all() as unknown as ClaimRow[];
+    } finally {
+      db.close();
+    }
+    const ts = Date.now();
+    const pids = rows.map((r) => r.holder_pid).sort((a, b) => a - b);
+    const last = claimTransitions[claimTransitions.length - 1];
+    if (!last || last.pids.join(",") !== pids.join(",")) {
+      claimTransitions.push({ ts, pids });
+    }
+    if (pids.includes(ownPid)) {
+      claimGoneTs = null;
+      if (claimFirstSeenTs === null) {
+        claimFirstSeenTs = ts;
+        claimSnapshotAtAdmission = rows;
+      }
+    } else if (claimFirstSeenTs !== null && claimGoneTs === null) {
+      // First successful read without our claim after seeing it: the release
+      // ran somewhere between the previous poll and this one.
+      claimGoneTs = ts;
+    }
+  } catch {
+    // A locked or missing file mid-poll: skip this sample.
+  }
+}
 
 function logEvent(ev: "start" | "end", model: string): void {
   if (!eventsFile) return;
+  const ts = Date.now();
+  if (ev === "start") startTs = ts;
+  else endTs = ts;
   appendFileSync(
     eventsFile,
-    JSON.stringify({ ev, pid: process.pid, sid, model, ts: Date.now() }) + "\n",
+    JSON.stringify({ ev, pid: process.pid, sid, model, ts }) + "\n",
   );
 }
 
@@ -108,6 +198,20 @@ if (timeoutOpt !== undefined) {
 }
 if (retries > 0) options.captureEveryNTurns = 1;
 
+// Start the claim-table poller before admission can happen, so the first
+// sample window covers the pass's whole claim lifetime.
+polling = true;
+const poller = (async () => {
+  try {
+    while (polling) {
+      await pollGateDb();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  } catch {
+    // Diagnostics must never crash the child.
+  }
+})();
+
 const capture = configureAutoCapture(host as never, options, {
   instanceDir: repoDir,
   gateContext: (sessionID?: string) => ({
@@ -148,6 +252,10 @@ if (retries > 0 && capture.onTurnCapture) {
 await new Promise((resolve) => setTimeout(resolve, 150));
 await capture.cleanup?.();
 
+// Stop the poller and let its last in-flight sample land before the summary.
+polling = false;
+await poller;
+
 console.log(
   JSON.stringify({
     pid: process.pid,
@@ -155,5 +263,12 @@ console.log(
     modelCalls,
     passStarted,
     passDone,
+    startTs,
+    endTs,
+    claimFirstSeenTs,
+    claimGoneTs,
+    claimSnapshotAtAdmission,
+    claimTransitions,
+    warns,
   }),
 );
