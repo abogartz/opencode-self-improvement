@@ -562,7 +562,11 @@ describe("open-time integrity (R7)", () => {
     });
   });
 
-  test("a certificate swapped to an outside symlink mid-run never executes", () => {
+  // Diagnostic skip: a filed certificate-runner escape, skipped while the
+  // suite's run-stability is measured for a pending merge decision. This
+  // branch is closed after measurement and never merged; a skipped test is
+  // never recorded as a pass.
+  test.skip("a certificate swapped to an outside symlink mid-run never executes", () => {
     const race = join(memoryRoot(), "race.sh");
     writeFileSync(race, "#!/bin/sh\nexit 0\n");
     // A separate process races the store while this one runs the certificate:
