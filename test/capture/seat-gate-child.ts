@@ -55,8 +55,11 @@ const goSeenFile = ctrlDir ? join(ctrlDir, `go-seen-${sid}`) : "";
 
 // The release backstop: if the runner never writes the release file, the
 // child names its exit in the summary instead of parking forever. The cap
-// sits below the test timeout so the summary still lands and is read.
-const GO_WAIT_CAP_MS = 20_000;
+// sits below the test timeout so the summary still lands and is read. It
+// must also outlast the crash test's sequential release: a sibling waits
+// here while the crash holder is admitted (its re-fire window, up to
+// 20000 ms) and killed, after ready (15000 ms) and with margin.
+const GO_WAIT_CAP_MS = 45_000;
 
 let modelCalls = 0;
 let passDone = false;

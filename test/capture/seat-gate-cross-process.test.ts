@@ -91,17 +91,38 @@ const childScript = join(here, "seat-gate-child.ts");
 //     non-binding cap — the deadline cuts the loop first.
 //   - RUNNER_BUDGET_MS (20000) sits above the child self-exit (18000 +
 //     summary + cleanup), so a hung child is killed and named before the
-//     test can die. CRASH_START_BUDGET_MS (8000) covers the crasher's
-//     post-release start path under load with a TTL-scale margin: one
-//     full orphan TTL is 5250 ms there (that test's request timeout is
-//     250), and the named-throw budget must outlast a start path inflated
-//     to that scale instead of running the test timeout out.
-//     SIBLING_RUNNER_BUDGET_MS (12000) sits above the crash sibling's
-//     self-exit (its deadline is 8000 + summary + cleanup).
+//     test can die.
+//   - The crash test's waits are condition-driven, not budget-driven: the
+//     primary waits end the moment the awaited event exists (the crash
+//     holder's admission start line; the sibling's deterministic exit),
+//     and the bounds below fire only on a genuine hang — a child alive
+//     but never firing, or alive but never exiting. CRASH_HOLDER_DEADLINE_MS
+//     (20000) is the crash holder's own reachability bound: its re-fire
+//     window (gap 300 ms, ~66 fires against the gate db's read locks)
+//     ends the child's admission attempts, and the runner's exit watch
+//     turns window exhaustion into a fast named failure.
+//     CRASH_START_BOUND_MS (30000) sits 10 s above the child deadline, so
+//     only a frozen child (alive, never firing, never exiting) reaches
+//     it. SIBLING_RUNNER_BUDGET_MS (30000) likewise sits far above the
+//     sibling's 8000 ms self-exit: the sibling's exit is the awaited
+//     condition, and the bound catches only a frozen sibling. The crash
+//     test's timeout (90 s) contains the sequential worst case: ready
+//     15000 + start bound 30000 + kill-and-await + sibling bound 30000
+//     ≈ 76000, with margin.
 const READY_BUDGET_MS = 15_000;
 const RUNNER_BUDGET_MS = 20_000;
-const CRASH_START_BUDGET_MS = 8_000;
-const SIBLING_RUNNER_BUDGET_MS = 12_000;
+const CRASH_START_BOUND_MS = 30_000;
+const SIBLING_RUNNER_BUDGET_MS = 30_000;
+// The crash holder's re-fire window: the same turn-cadence path the
+// contention children run. One turn-end pass is one coin flip against the
+// gate db's read locks (busy_timeout 0, rollback journal: a reader
+// mid-sample blocks the writer's commit promotion), and a deferred pass
+// has no trigger of its own — the window is what makes the awaited
+// admission event reachable under sustained lock pressure. The cap is
+// non-binding: the deadline cuts the loop first.
+const CRASH_HOLDER_RETRIES = 80;
+const CRASH_HOLDER_RETRY_GAP_MS = 300;
+const CRASH_HOLDER_DEADLINE_MS = 20_000;
 const RELEASE_STAGGER_MS = 150;
 // The retry window that carries the serialized queue and one worst-case
 // stranding (arithmetic above): contention-test children re-attempt
@@ -266,21 +287,6 @@ function childSummary(result: { out: string }): Record<string, unknown> {
     .filter((l) => l.startsWith("{"))
     .pop();
   return line ? (JSON.parse(line) as Record<string, unknown>) : {};
-}
-
-async function waitForEvent(
-  eventsFile: string,
-  predicate: (e: SeatEvent) => boolean,
-  timeoutMs: number,
-): Promise<SeatEvent> {
-  const start = Date.now();
-  for (;;) {
-    const hit = readEvents(eventsFile).find(predicate);
-    if (hit) return hit;
-    if (Date.now() - start > timeoutMs)
-      throw new Error(`waitForEvent timed out after ${timeoutMs}ms`);
-    await sleep(25);
-  }
 }
 
 // The marker files the child writes: one JSON line each, read best-effort.
@@ -745,10 +751,11 @@ describe("cross-process seat gate", () => {
     // the upper bound the gate is wedged by a dead process.
     const REQUEST_TIMEOUT_MS = 250;
     const TTL_MS = REQUEST_TIMEOUT_MS + 5_000;
-    // Both children spawn up front: the crasher's race starts at the
-    // release, and the sibling's retry clock anchors to its own release,
-    // so the TTL measurement below spans crasher-start to sibling-start,
-    // both anchored to the release line.
+    // Both children spawn up front; only the release is sequential. The
+    // crash holder carries the re-fire window (see the constants): without
+    // it its single turn-end pass is one coin flip against the gate db's
+    // read locks, and one deferral under pressure leaves the holder with
+    // no trigger of its own — the admission event below would never fire.
     const crasher = spawnChild(root, eventsFile, ctrlDir, {
       sid: "ses-crash-holder",
       holdMs: 1_500,
@@ -756,6 +763,9 @@ describe("cross-process seat gate", () => {
       // Die mid-call: no cleanup, no release, no end event — the claim is
       // orphaned for the TTL to reap.
       crashAfterMs: 50,
+      retries: CRASH_HOLDER_RETRIES,
+      retryGapMs: CRASH_HOLDER_RETRY_GAP_MS,
+      deadlineMs: CRASH_HOLDER_DEADLINE_MS,
     });
     const sibling = spawnChild(root, eventsFile, ctrlDir, {
       sid: "ses-retry-sibling",
@@ -767,23 +777,34 @@ describe("cross-process seat gate", () => {
     });
     const children = [crasher, sibling];
     const readiness = await waitForReady(children, ctrlDir, READY_BUDGET_MS);
-    await releaseChildren(children, ctrlDir);
-    // The readiness wait replaced the old cold wait for the crasher's
-    // start: startup is already bounded by the ready budget, so this wait
-    // only has to cover admission after the release.
+    // Sequential release: the crash holder goes first and alone. The
+    // sibling is released only after the crash holder is admitted and
+    // killed, so the sibling's first admission attempt always meets the
+    // orphaned claim — the TTL bound's ordering (sibling after crasher)
+    // is guaranteed by the harness, not assumed from the spawn schedule.
+    await releaseChildren([crasher], ctrlDir);
+    // Condition wait — the crash holder's admission event: the start line
+    // appended when its model call begins. The wait ends the moment the
+    // event exists, however long that takes. Two deterministic terminators
+    // precede the outer bound: the child settling without the event (its
+    // re-fire window exhausted — a named failure carrying the child's
+    // exit), and the bound itself (a child alive but never firing: a
+    // genuine hang).
     let startA: SeatEvent | undefined;
-    try {
-      startA = await waitForEvent(
-        eventsFile,
+    const startBoundAt = Date.now() + CRASH_START_BOUND_MS;
+    for (;;) {
+      startA = readEvents(eventsFile).find(
         (e) => e.sid === "ses-crash-holder" && e.ev === "start",
-        CRASH_START_BUDGET_MS,
       );
-    } catch {
-      // The crasher never started: kill AND await BOTH children before
-      // teardown — a sibling left running writes into the store root this
-      // test's afterEach removes. Dump with the attribution material this
-      // test owes even when the crash never happens, and fail by name
-      // instead of running the test timeout out.
+      if (startA || crasher.settled || Date.now() >= startBoundAt) break;
+      await sleep(25);
+    }
+    if (!startA) {
+      // The crash holder never admitted. Kill AND await BOTH children
+      // before teardown — a sibling left running writes into the store
+      // root this test's afterEach removes. Dump with the attribution
+      // material this test owes even when the crash never happens, and
+      // fail by name instead of running the test timeout out.
       crasher.proc.kill("SIGKILL");
       sibling.proc.kill("SIGKILL");
       const [deadResult, siblingResult] = await Promise.all([
@@ -798,8 +819,13 @@ describe("cross-process seat gate", () => {
         peakConcurrency(evs),
         readiness,
       );
+      if (crasher.settled) {
+        throw new Error(
+          `crash-holder exited (code ${deadResult.code}, signal ${deadResult.signal}) without reaching its model call — its ${CRASH_HOLDER_DEADLINE_MS}ms re-fire window expired under admission pressure`,
+        );
+      }
       throw new Error(
-        `crash-holder never reached its model call within ${CRASH_START_BUDGET_MS}ms of release`,
+        `crash-holder admission never fired within ${CRASH_START_BOUND_MS}ms of release — the child is alive but never started a model call`,
       );
     }
     crasher.proc.kill("SIGKILL");
@@ -813,10 +839,20 @@ describe("cross-process seat gate", () => {
       ),
     ).toBe(false);
 
-    // The sibling retries through the turn-cadence trigger: the idle
-    // trigger's cooldown was recorded at fire time and is not refunded,
-    // so cadence — no time cooldown, the counter is the cadence — is the
-    // retry path a real session would take.
+    // The sibling's release is the last step of the crasher's teardown:
+    // its first admission attempt then meets the orphaned claim, and its
+    // retry window spans the stranding to the TTL reap.
+    await releaseChildren([sibling], ctrlDir);
+    // Condition wait — the sibling's completion. The sibling exits on its
+    // own deterministic path (its deadline, anchored to its release, cuts
+    // the retry loop; then cleanup, summary, exit); the wait ends on that
+    // exit. The bound fires only on a genuine hang (a frozen child): the
+    // helper kills the child, awaits it, and returns a placeholder so the
+    // assertions and dump below still run. The sibling retries through
+    // the turn-cadence trigger: the idle trigger's cooldown was recorded
+    // at fire time and is not refunded, so cadence — no time cooldown,
+    // the counter is the cadence — is the retry path a real session would
+    // take.
     const results = await allSettledOrTimeout(
       [sibling],
       SIBLING_RUNNER_BUDGET_MS,
@@ -848,5 +884,5 @@ describe("cross-process seat gate", () => {
     expect(deltaMs).toBeGreaterThanOrEqual(TTL_MS - 300);
     // And never wedged: the next admission after expiry takes it.
     expect(deltaMs).toBeLessThanOrEqual(TTL_MS + 2_500);
-  }, 45_000);
+  }, 90_000);
 });
