@@ -8,7 +8,7 @@
 // retries a real busy within its budget, and a release that meets a lock
 // retries instead of stranding the claim on the first refusal.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -66,6 +66,11 @@ describe("transient-lock classification", () => {
     expect(contention({ code: "SQLITE_LOCKED" })).toBe(true);
     expect(contention({ errcode: 6 })).toBe(true);
     expect(contention({ errno: 6 })).toBe(true);
+    // The locked family's extensions mirror the busy family's: an extended
+    // name reads as contention by its prefix, so it never short-circuits the
+    // numeric check that would catch it.
+    expect(contention({ code: "SQLITE_LOCKED_SHAREDCACHE" })).toBe(true);
+    expect(contention({ code: "SQLITE_LOCKED_VTAB" })).toBe(true);
     // The node:sqlite shape end to end: generic name on code, the number on
     // errcode, the canonical message alongside.
     expect(
@@ -118,6 +123,35 @@ describe("transient-lock classification", () => {
     );
     expect(contention({ message: "disk I/O error" })).toBe(false);
     expect(contention({ message: "DATABASE IS LOCKED" })).toBe(false);
+  });
+
+  test("a wrapped lock still reads as contention through the wrap", () => {
+    // The open-path wraps name the statement and preserve the classifier
+    // fields when they exist; a message-only lock carries no fields to
+    // preserve, so the classifier reads the original through the cause the
+    // wrap keeps. The wrap's own prefixed message is never the canonical
+    // string — the walk through the cause is what keeps the lock a lock.
+    const wrappedLock = new Error(
+      "[capture seat gate] CREATE TABLE failed on /tmp/x: [SQLITE_ERROR] database is locked",
+      { cause: new Error("database is locked") },
+    );
+    expect(contention(wrappedLock)).toBe(true);
+    // A lock that carries its fields classifies on them even through the
+    // prefixed message.
+    const wrappedBusy = Object.assign(
+      new Error(
+        "[capture seat gate] CREATE INDEX failed on /tmp/x: [ERR_SQLITE_ERROR] database is locked",
+      ),
+      { errcode: 5 },
+    );
+    expect(contention(wrappedBusy)).toBe(true);
+    // A wrapped mechanism failure still reads as a mechanism failure: the
+    // walk through the cause classifies, it does not excuse.
+    const wrappedMechanism = new Error(
+      "[capture seat gate] cannot open /tmp/x: [SQLITE_IOERR] disk I/O error",
+      { cause: new Error("disk I/O error") },
+    );
+    expect(contention(wrappedMechanism)).toBe(false);
   });
 });
 
@@ -174,6 +208,105 @@ describe("admission under a real lock", () => {
       }
       holder.exec("COMMIT");
       holder.close();
+    }
+  });
+});
+
+describe("the open path's routing", () => {
+  // The admission-under-lock test above WARMS the schema first, so its
+  // admission never runs the post-open DDL. The bound these pin lives in the
+  // COLD open: a fresh root's first CREATE TABLE/INDEX colliding with a
+  // sibling writer — the exact path a shared fresh root gives every process
+  // that opens the gate first. A lock met there retries within the budget
+  // and defers (or recovers and admits); it never fails open. A mechanism
+  // failure at the same open still fails open, named and wrapped: the
+  // routing tells the two apart, and each arm is pinned here.
+
+  test("a lock held over the cold open's schema init defers within the budget and never fails open", async () => {
+    // The file exists but carries NO schema: the gate's first open in this
+    // process runs its real CREATE TABLE into the held write lock.
+    mkdirSync(join(root, "memory"), { recursive: true });
+    const holder = new DatabaseSync(gateDbPath());
+    holder.exec("BEGIN IMMEDIATE");
+    try {
+      const started = Date.now();
+      const outcome = await admitCaptureSeat({
+        seatKey: "global",
+        limit: 1,
+        ttlMs: 60_000,
+        waitBudgetMs: 150,
+      });
+      const elapsed = Date.now() - started;
+      expect(outcome.outcome).toBe("deferred");
+      // The retries actually ran: the budget was spent waiting on the lock,
+      // not refused at the first attempt.
+      expect(elapsed).toBeGreaterThanOrEqual(100);
+    } finally {
+      try {
+        holder.exec("ROLLBACK");
+      } catch {
+        // Best-effort cleanup.
+      }
+      holder.close();
+    }
+  });
+
+  test("a lock released inside the cold open's retry window admits on the retry", async () => {
+    mkdirSync(join(root, "memory"), { recursive: true });
+    const holder = new DatabaseSync(gateDbPath());
+    holder.exec("BEGIN IMMEDIATE");
+    // The sibling writer finishes inside the retry window: the gate's next
+    // open attempt lands after the commit and admits.
+    const release = setTimeout(() => {
+      try {
+        holder.exec("COMMIT");
+      } catch {
+        // The finally below owns the rollback if the hold outlived us.
+      }
+    }, 200);
+    try {
+      const outcome = await admitCaptureSeat({
+        seatKey: "global",
+        limit: 1,
+        ttlMs: 60_000,
+        waitBudgetMs: 1_500,
+      });
+      expect(outcome.outcome).toBe("admitted");
+      if (outcome.outcome === "admitted") {
+        await releaseSeatClaim(outcome.claimId);
+      }
+    } finally {
+      clearTimeout(release);
+      try {
+        holder.exec("ROLLBACK");
+      } catch {
+        // Already committed by the hold timer.
+      }
+      holder.close();
+    }
+  });
+
+  test("a mechanism failure at the cold open fails open, named and wrapped", async () => {
+    // Garbage where the gate database must be: the first statement that reads
+    // the header refuses with a non-lock error. The fail-open stays for this
+    // arm — a transient lock retries, a mechanism failure does not.
+    mkdirSync(join(root, "memory"), { recursive: true });
+    writeFileSync(gateDbPath(), "this is not a database");
+    const outcome = await admitCaptureSeat({
+      seatKey: "global",
+      limit: 1,
+      ttlMs: 60_000,
+      waitBudgetMs: 100,
+    });
+    expect(outcome.outcome).toBe("failed_open");
+    if (outcome.outcome === "failed_open") {
+      expect(contention(outcome.error)).toBe(false);
+      // The failed-open error is the gate's named wrap, not a bare rethrow:
+      // the wrap carries the failing statement's name and the preserved
+      // fields to the failed-open line, so an open-time misroute says which
+      // statement failed from the log.
+      const message = String((outcome.error as Error).message);
+      expect(message.startsWith("[capture seat gate]")).toBe(true);
     }
   });
 });

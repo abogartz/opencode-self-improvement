@@ -230,6 +230,92 @@ async function allSettledOrTimeout(
   }
 }
 
+// Diagnostics dump: one JSON line in the log, whether a test passes
+// or fails, and read-only and best-effort — a diagnostics error must
+// never fail the test. The pieces map to the three suspects: the per-
+// child claim timeline (claimFirstSeenTs/claimGoneTs/claimTransitions
+// in each summary) separates a real double admission (overlapping claim
+// intervals in the database) from a clean database with an overlapping
+// or tied event timeline; the raw-vs-parsed line counts and the skipped
+// lines catch a corrupted event line the sweep silently drops; the
+// final claims table catches a release that never ran (stranded rows).
+// Every test that spawns children carries the dump, before its assertions:
+// a bound violation without attribution material is a red run that has to
+// be reproduced to diagnose.
+function dumpSeatGateDiagnostics(
+  children: ChildHandle[],
+  results: Array<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    out: string;
+  }>,
+  events: SeatEvent[],
+  peak: number,
+): void {
+  try {
+    const rawLines = existsSync(eventsFile)
+      ? readFileSync(eventsFile, "utf8").split("\n").filter(Boolean)
+      : [];
+    const skipped: string[] = [];
+    for (const line of rawLines) {
+      try {
+        JSON.parse(line);
+      } catch {
+        skipped.push(line.slice(0, 160));
+      }
+    }
+    // The store root's state at dump time: "root gone" and "file gone"
+    // read differently, and a dump that runs after the root was deleted
+    // reports an empty file where the children's own records are not
+    // empty — the listings tell those apart.
+    const rootExists = existsSync(root);
+    const rootListing = rootExists ? readdirSync(root).sort() : [];
+    const memoryDir = join(root, "memory");
+    const memoryListing = existsSync(memoryDir)
+      ? readdirSync(memoryDir).sort()
+      : [];
+    const gateDb = join(memoryDir, ".capture-gate.sqlite");
+    let finalClaims: unknown = "no gate db file";
+    if (existsSync(gateDb)) {
+      const db = new DatabaseSync(gateDb, { readOnly: true });
+      try {
+        finalClaims = db
+          .prepare(
+            "SELECT seat_key, holder_pid, claim_id, acquired_at, expires_at FROM capture_claims",
+          )
+          .all();
+      } finally {
+        db.close();
+      }
+    }
+    const summaries = results.map(childSummary);
+    console.log(
+      "SEAT-GATE-DIAG " +
+        JSON.stringify({
+          rawLines: rawLines.length,
+          parsedLines: events.length,
+          skippedLines: skipped,
+          peak,
+          starts: events.filter((e) => e.ev === "start").length,
+          rootExists,
+          rootListing,
+          memoryListing,
+          eventsFileExists: existsSync(eventsFile),
+          children: results.map((r, i) => ({
+            sid: children[i]?.sid,
+            code: r.code,
+            signal: r.signal,
+            outTail: r.out.slice(-300),
+          })),
+          summaries,
+          finalClaims,
+        }),
+    );
+  } catch (diagErr) {
+    console.log("SEAT-GATE-DIAG failed: " + String(diagErr).slice(0, 200));
+  }
+}
+
 let root: string;
 let eventsFile: string;
 
@@ -277,76 +363,7 @@ describe("cross-process seat gate", () => {
     const starts = events.filter((e) => e.ev === "start");
     const peak = peakConcurrency(events);
     const summaries = results.map(childSummary);
-    // Diagnostics dump: one JSON line in the log, whether this test passes
-    // or fails, and read-only and best-effort — a diagnostics error must
-    // never fail the test. The pieces map to the three suspects: the per-
-    // child claim timeline (claimFirstSeenTs/claimGoneTs/claimTransitions
-    // in each summary) separates a real double admission (overlapping claim
-    // intervals in the database) from a clean database with an overlapping
-    // or tied event timeline; the raw-vs-parsed line counts and the skipped
-    // lines catch a corrupted event line the sweep silently drops; the
-    // final claims table catches a release that never ran (stranded rows).
-    try {
-      const rawLines = existsSync(eventsFile)
-        ? readFileSync(eventsFile, "utf8").split("\n").filter(Boolean)
-        : [];
-      const skipped: string[] = [];
-      for (const line of rawLines) {
-        try {
-          JSON.parse(line);
-        } catch {
-          skipped.push(line.slice(0, 160));
-        }
-      }
-      // The store root's state at dump time: "root gone" and "file gone"
-      // read differently, and a dump that runs after the root was deleted
-      // reports an empty file where the children's own records are not
-      // empty — the listings tell those apart.
-      const rootExists = existsSync(root);
-      const rootListing = rootExists ? readdirSync(root).sort() : [];
-      const memoryDir = join(root, "memory");
-      const memoryListing = existsSync(memoryDir)
-        ? readdirSync(memoryDir).sort()
-        : [];
-      const gateDb = join(memoryDir, ".capture-gate.sqlite");
-      let finalClaims: unknown = "no gate db file";
-      if (existsSync(gateDb)) {
-        const db = new DatabaseSync(gateDb, { readOnly: true });
-        try {
-          finalClaims = db
-            .prepare(
-              "SELECT seat_key, holder_pid, claim_id, acquired_at, expires_at FROM capture_claims",
-            )
-            .all();
-        } finally {
-          db.close();
-        }
-      }
-      console.log(
-        "SEAT-GATE-DIAG " +
-          JSON.stringify({
-            rawLines: rawLines.length,
-            parsedLines: events.length,
-            skippedLines: skipped,
-            peak,
-            starts: starts.length,
-            rootExists,
-            rootListing,
-            memoryListing,
-            eventsFileExists: existsSync(eventsFile),
-            children: results.map((r, i) => ({
-              sid: children[i]?.sid,
-              code: r.code,
-              signal: r.signal,
-              outTail: r.out.slice(-300),
-            })),
-            summaries,
-            finalClaims,
-          }),
-      );
-    } catch (diagErr) {
-      console.log("SEAT-GATE-DIAG failed: " + String(diagErr).slice(0, 200));
-    }
+    dumpSeatGateDiagnostics(children, results, events, peak);
     expect(starts.length).toBe(K);
     expect(peak).toBeLessThanOrEqual(1);
     for (const s of summaries) {
@@ -377,6 +394,7 @@ describe("cross-process seat gate", () => {
     const events = readEvents(eventsFile);
     const starts = events.filter((e) => e.ev === "start");
     const peak = peakConcurrency(events);
+    dumpSeatGateDiagnostics(children, results, events, peak);
     expect(starts.length).toBe(K);
     // The unlimited arm is the regression's other half: a gate that
     // bounds at N=0 has not just mis-tuned, it has stopped being opt-out.
@@ -413,6 +431,7 @@ describe("cross-process seat gate", () => {
     const results = await allSettledOrTimeout(children, 20_000);
     const events = readEvents(eventsFile);
     const peak = peakConcurrency(events);
+    dumpSeatGateDiagnostics(children, results, events, peak);
     expect(peak).toBeLessThanOrEqual(1);
     // Every child still completed: the gate serializes, it does not drop.
     expect(results.every((r) => r.code === 0)).toBe(true);
@@ -474,6 +493,15 @@ describe("cross-process seat gate", () => {
       deadlineMs: 12_000,
     });
     const results = await allSettledOrTimeout([sibling], 16_000);
+    // Both children in one dump: the crasher's exit and the sibling's claim
+    // timeline are the two halves of the story a timing failure here tells.
+    const crashEvents = readEvents(eventsFile);
+    dumpSeatGateDiagnostics(
+      [crasher, sibling],
+      [crashResult, results[0]],
+      crashEvents,
+      peakConcurrency(crashEvents),
+    );
     const summary = childSummary(
       results[0] as { code: number | null; out: string },
     );

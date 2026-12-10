@@ -106,19 +106,36 @@ function gateDbPath(): string {
  * The store lock keeps the code-only classification; this fallback is the
  * gate's, because the gate's fail-open is a bound violation while the lock's
  * throw is a named failure.
+ *
+ * The extended LOCKED names mirror the extended BUSY names: an extension of
+ * either family reads as contention by its prefix, so no extended name
+ * short-circuits the numeric checks that would catch it. And a wrapped gate
+ * error keeps the original as its cause: the open-path wraps name the
+ * statement and preserve the fields when they exist, but a message-only lock
+ * carries no fields — the classifier reads through the cause so the wrap
+ * cannot turn a lock into a fail-open.
  */
 export function contention(err: unknown): boolean {
+  return isContention(err, 0);
+}
+
+// The cause walk is bounded the way describeGateError's cause chain is: a
+// wrapped gate error keeps the original as its cause, one level deep is the
+// wrap this module makes, and two levels cover a wrap of a wrap.
+function isContention(err: unknown, depth: number): boolean {
   const e = err as {
     code?: unknown;
     errno?: unknown;
     errcode?: unknown;
     message?: unknown;
+    cause?: unknown;
   } | null;
   if (typeof e?.code === "string" && e.code.startsWith("SQLITE_")) {
     return (
       e.code === "SQLITE_BUSY" ||
       e.code.startsWith("SQLITE_BUSY_") ||
-      e.code === "SQLITE_LOCKED"
+      e.code === "SQLITE_LOCKED" ||
+      e.code.startsWith("SQLITE_LOCKED_")
     );
   }
   if (typeof e?.errcode === "number") {
@@ -127,10 +144,16 @@ export function contention(err: unknown): boolean {
   if (typeof e?.errno === "number") {
     return (e.errno & 0xff) === 5 || (e.errno & 0xff) === 6;
   }
-  return (
+  if (
     e?.message === "database is locked" ||
     e?.message === "database table is locked"
-  );
+  ) {
+    return true;
+  }
+  if (depth < 2 && e?.cause instanceof Error) {
+    return isContention(e.cause, depth + 1);
+  }
+  return false;
 }
 
 /**
@@ -186,10 +209,14 @@ async function openGateDb(dbPath: string): Promise<DatabaseSync> {
     // the cause instead (the store lock's lesson: a mystery error reads as
     // contention, and this is not). The original fields ride along on the
     // wrapped error: the classifier reads code/errcode/errno, and a wrapped
-    // copy stripped of them would misroute a lock to fail-open.
+    // copy stripped of them would misroute a lock to fail-open. The original
+    // error itself rides as the cause: a message-only lock carries no fields
+    // to preserve, and the classifier reads through the cause, so the wrap
+    // cannot turn a lock into a fail-open.
     const info = err as { code?: string; errno?: number; errcode?: number };
     const wrapped = new Error(
       `[capture seat gate] cannot open ${dbPath}: [${info.code ?? "SQLITE_CANTOPEN"}] ${(err as Error).message}`,
+      { cause: err },
     );
     if (info.code !== undefined) {
       (wrapped as { code?: string }).code = info.code;
@@ -202,15 +229,23 @@ async function openGateDb(dbPath: string): Promise<DatabaseSync> {
     }
     throw wrapped;
   }
+  // The statement this connection is executing. A refusal in the block below
+  // names the statement that failed, so an open-time misroute reads as
+  // CREATE TABLE vs CREATE INDEX from the failed-open line instead of a bare
+  // message.
+  let statement = "open";
   try {
     // Before anything that can be refused: SQLite's own wait sleeps inside C
     // and would park the host's event loop. The wait policy stays ours —
     // async, bounded by the admission wait's budget.
+    statement = "PRAGMA busy_timeout = 0";
     db.exec("PRAGMA busy_timeout = 0");
     // Rollback journal, like the store locks: WAL sidecars (-wal, -shm) would
     // sit beside the file for the life of the connection, paying for nothing
     // these small transactions do not need.
+    statement = "PRAGMA journal_mode = DELETE";
     db.exec("PRAGMA journal_mode = DELETE");
+    statement = "CREATE TABLE IF NOT EXISTS capture_claims";
     db.exec(
       `CREATE TABLE IF NOT EXISTS capture_claims (
         claim_id TEXT PRIMARY KEY,
@@ -220,13 +255,35 @@ async function openGateDb(dbPath: string): Promise<DatabaseSync> {
         expires_at INTEGER NOT NULL
       )`,
     );
+    statement = "CREATE INDEX IF NOT EXISTS capture_claims_seat_expiry";
     db.exec(
       `CREATE INDEX IF NOT EXISTS capture_claims_seat_expiry
        ON capture_claims (seat_key, expires_at)`,
     );
   } catch (err) {
     db.close();
-    throw err;
+    // The same wrap as the open above, and for the same reason: the original
+    // fields ride along on the wrapped copy — the classifier reads
+    // code/errcode/errno, and a wrapped copy stripped of them would misroute
+    // a lock to fail-open — and the original rides as the cause, so a
+    // message-only lock still classifies through the wrap. The statement name
+    // goes in the message: the failed-open line says WHICH statement met the
+    // refusal.
+    const info = err as { code?: string; errno?: number; errcode?: number };
+    const wrapped = new Error(
+      `[capture seat gate] ${statement} failed on ${dbPath}: [${info.code ?? "SQLITE_ERROR"}] ${(err as Error).message}`,
+      { cause: err },
+    );
+    if (info.code !== undefined) {
+      (wrapped as { code?: string }).code = info.code;
+    }
+    if (typeof info.errcode === "number") {
+      (wrapped as { errcode?: number }).errcode = info.errcode;
+    }
+    if (typeof info.errno === "number") {
+      (wrapped as { errno?: number }).errno = info.errno;
+    }
+    throw wrapped;
   }
   while (gateDbs.size >= MAX_CACHED_GATE_DBS) {
     const oldest = gateDbs.keys().next();
@@ -386,11 +443,14 @@ export type SeatAdmission =
 
 /**
  * Bounded admission wait: try the claim transaction, retry on contention and
- * deferral until the budget runs out, then defer. The wait is the retry loop
- * itself — there is no queue, no FIFO hand-off, and one claim per pass, never
- * two (a pass holds at most one key and never holds one while waiting for
- * another), which is what makes the gate deadlock-free against every other
- * wait in the pipeline.
+ * deferral until the budget runs out, then defer. A lock met while OPENING
+ * the database — the cold root's schema init colliding with a sibling writer
+ * — retries through the same budget and defers on exhaustion: a transient
+ * lock never fails open, only a mechanism failure does. The wait is the
+ * retry loop itself — there is no queue, no FIFO hand-off, and one claim per
+ * pass, never two (a pass holds at most one key and never holds one while
+ * waiting for another), which is what makes the gate deadlock-free against
+ * every other wait in the pipeline.
  */
 export async function admitCaptureSeat(
   opts: SeatGateAdmitOptions,
@@ -401,20 +461,35 @@ export async function admitCaptureSeat(
   let backoff = MIN_BACKOFF_MS;
   for (;;) {
     if (opts.signal?.aborted) return { outcome: "deferred" };
-    let db: DatabaseSync;
+    let db: DatabaseSync | undefined;
     try {
       db = await openGateDb(gateDbPath());
     } catch (err) {
-      return { outcome: "failed_open", error: err };
+      if (!contention(err)) return { outcome: "failed_open", error: err };
+      // A lock met while opening: the cold root's first CREATE TABLE/INDEX
+      // colliding with a sibling writer or a read-only poller. The loop
+      // re-enters the open every iteration, so the retry is the next pass
+      // through the wait tail below; on budget exhaustion the wait defers,
+      // the same as a lock met at admission. A transient lock here must
+      // never fail open — an ungated pass under a held seat is the bound
+      // violation the gate exists to prevent.
     }
     let result: { admitted?: string; deferred?: number } | undefined;
-    try {
-      result = admitOnce(db, opts.seatKey, opts.limit, opts.ttlMs, Date.now());
-    } catch (err) {
-      if (!contention(err)) return { outcome: "failed_open", error: err };
-      // Contention: another process's transaction is in flight. Retry within
-      // the budget; the seat's state was never read, so `holders` stays as
-      // it was.
+    if (db !== undefined) {
+      try {
+        result = admitOnce(
+          db,
+          opts.seatKey,
+          opts.limit,
+          opts.ttlMs,
+          Date.now(),
+        );
+      } catch (err) {
+        if (!contention(err)) return { outcome: "failed_open", error: err };
+        // Contention: another process's transaction is in flight. Retry within
+        // the budget; the seat's state was never read, so `holders` stays as
+        // it was.
+      }
     }
     if (result?.admitted !== undefined) {
       return { outcome: "admitted", claimId: result.admitted };
