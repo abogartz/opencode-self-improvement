@@ -1,5 +1,6 @@
 // metrics — split from src/status.ts. Declaration bodies are unchanged.
 import { join } from "node:path";
+import { CAPTURE_REFUSAL_REASONS } from "../capture/refusal.ts";
 import { evidenceDir } from "../core/config/paths.ts";
 import { parseLine } from "../core/logfmt/format.ts";
 import { readLines } from "../core/logfmt/read.ts";
@@ -356,6 +357,11 @@ export function captureHealth(
         "host_shutdown",
         "capture_threw",
         "insufficient_host_grant",
+        // The provider-refusal vocabulary rides the same allowlist: a
+        // classified refusal updates lastTerminal like every other terminal,
+        // so the report can render the suspension instead of the last
+        // allowlisted outcome.
+        ...(CAPTURE_REFUSAL_REASONS as readonly string[]),
       ].includes(String(f.reason))
     ) {
       // A named terminal updates the display for every reason, grant
