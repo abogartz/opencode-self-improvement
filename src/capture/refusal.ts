@@ -36,12 +36,13 @@ export const PERMANENT_REFUSAL_REASONS: readonly CaptureRefusalReason[] = [
 /**
  * Ordered patterns: the first match wins, so the specific condition is
  * tested before the generic one. A 429 that names a quota is a session-long
- * condition (the observed live shape leads with "429 quota exhausted"); a
- * bare 429 or "too many requests" is the transient rate limit. Each pattern
- * is pinned by a case-bank row in test/capture/provider-refusal.test.ts.
+ * condition, and so is a free-tier usage limit ("Free usage limit reached");
+ * a bare 429 or "too many requests" is the transient rate limit. Each
+ * pattern is pinned by a case-bank row in
+ * test/capture/provider-refusal.test.ts.
  */
 const CLASSIFIERS: readonly (readonly [RegExp, CaptureRefusalReason])[] = [
-  [/quota/i, "quota_exhausted"],
+  [/quota|free usage limit|usage limit reached/i, "quota_exhausted"],
   [
     /unauthorized|forbidden|invalid (?:api )?key|authentication/i,
     "auth_failed",

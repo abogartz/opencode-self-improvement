@@ -7,10 +7,12 @@
 // suppression predicate that killed the relation would fail the control,
 // not pass silently.
 //
-// The quota shape is the error observed live; the rate-limit, auth and model
-// shapes are constructed from the vocabulary the ticket names; the opaque
-// shape pins the fail-closed rule: an unclassifiable error stays in
-// capture_threw and never suspends.
+// The free-usage-limit shape is the error the ticket quotes verbatim; the
+// 429-quota, rate-limit, auth and model shapes are constructed from the
+// vocabulary the ticket names; the transcript-error shape pins that a
+// preparation failure is never a provider refusal; the opaque shape pins the
+// fail-closed rule: an unclassifiable error stays in capture_threw and never
+// suspends.
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import {
   appendFileSync,
@@ -48,6 +50,9 @@ const QUOTA =
   "429 quota exhausted: free-tier model has no remaining background-call quota";
 const RATE_LIMIT = "429 Too Many Requests: rate limit reached, retry later";
 const OPAQUE = "socket closed unexpectedly while reading the response";
+const FREE_USAGE_LIMIT =
+  "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go";
+const TRANSCRIPT_AUTH = "Authentication failed while reading the transcript";
 
 const FREE_TIER = { providerID: "free-tier", id: "glm-free" };
 
@@ -92,6 +97,9 @@ interface Fixture {
 function fixture(
   options: Record<string, unknown>,
   generate: () => Promise<string>,
+  // A preparation-phase reader override: the transcript-error row fails the
+  // host's readTranscript once, before any provider call.
+  read?: () => Promise<typeof transcript>,
 ): Fixture {
   const dir = join(root, "project");
   mkdirSync(dir, { recursive: true });
@@ -105,7 +113,7 @@ function fixture(
     // eslint-disable-next-line require-yield
     async *turnEndEvents(): AsyncGenerator<never> {},
     async readTranscript() {
-      return transcript;
+      return read ? await read() : transcript;
     },
     async generateText(input) {
       calls.push({ model: input.model });
@@ -202,6 +210,12 @@ const CASE_BANK = [
     escapes: true,
     control: "unclassifiable-error",
   },
+  {
+    id: "verbatim-free-usage-limit",
+    escapes: true,
+    control: "healthy-control",
+  },
+  { id: "transcript-prep-error", escapes: false },
 ] as const;
 
 test("the case bank can say both things", () => {
@@ -399,6 +413,67 @@ test("a new session on the same dead model attempts once, then suspends itself",
     // and ses-b's own second turn is suppressed by ses-b's own refusal.
     expect(f.calls).toHaveLength(2);
     expect(refusalReasons()).toEqual(["quota_exhausted", "quota_exhausted"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// Row: verbatim-free-usage-limit. The ticket's own observed error, carried
+// verbatim: a free-tier usage limit whose message carries no quota, 429,
+// auth or model vocabulary. Expected: the same verdict as the synthesized
+// quota row — classified quota_exhausted, one attempt, the suspension
+// rendered — earned by the message the provider actually sent.
+test("the verbatim free-usage-limit error is classified and suspends", async () => {
+  const f = fixture({ captureEveryNTurns: 1 }, async () => {
+    throw new Error(FREE_USAGE_LIMIT);
+  });
+  try {
+    recordSessionModel("ses-refusal-verbatim", FREE_TIER);
+    await f.drive("ses-refusal-verbatim", 5);
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0]?.model).toEqual(FREE_TIER);
+    expect(refusalReasons()).toEqual(["quota_exhausted"]);
+    const lines = statusLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("capture is off for this session");
+    expect(lines[0]).toContain("quota_exhausted");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// Row: transcript-prep-error. The host's transcript reader fails once with
+// auth-shaped wording, before any provider call. Expected: the preparation
+// failure stays capture_threw and never suspends — the session's model is
+// healthy, and the next turns reach it. A preparation failure blamed on the
+// provider would silence a model that never refused anything.
+test("a transcript-read failure never suspends the session's healthy model", async () => {
+  let reads = 0;
+  const f = fixture(
+    { captureEveryNTurns: 1 },
+    async () =>
+      JSON.stringify([
+        {
+          type: "context",
+          scope: "staging",
+          content:
+            "The staging API rate limit is 120 requests per minute per key as of October 2026.",
+        },
+      ]),
+    async () => {
+      reads++;
+      if (reads === 1) throw new Error(TRANSCRIPT_AUTH);
+      return transcript;
+    },
+  );
+  try {
+    recordSessionModel("ses-refusal-prep", FREE_TIER);
+    await f.drive("ses-refusal-prep", 3);
+    // Turn 1 never reaches the provider; turns 2 and 3 do.
+    expect(f.calls).toHaveLength(2);
+    expect(f.calls[0]?.model).toEqual(FREE_TIER);
+    expect(refusalReasons()).toEqual(["capture_threw"]);
+    expect(statusLines().join("\n")).not.toContain("capture is off");
   } finally {
     await f.cleanup();
   }

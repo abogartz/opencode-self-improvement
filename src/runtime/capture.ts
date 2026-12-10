@@ -340,6 +340,11 @@ export function configureAutoCapture(
          * keys its suppression state by it, so the entry names the ref that
          * was actually refused. */
         model?: SessionModelRef;
+        /** True from the moment the provider call starts until it returns:
+         * the catch site treats an error as a provider refusal only while
+         * this is set, so a preparation failure never suspends a healthy
+         * model. */
+        inProviderCall?: boolean;
       };
       async function runPass(
         sid: string,
@@ -391,8 +396,12 @@ export function configureAutoCapture(
           // capture_threw, and only a classified refusal may suppress.
           const mirrored =
             error instanceof CaptureRequestError ? "" : safeErrorMessage(error);
+          // Only what the provider call itself threw is a provider refusal:
+          // a transcript-read or preparation failure never reached the
+          // provider, and blaming its credentials for that would suspend a
+          // healthy model for the session.
           const refusal =
-            error instanceof CaptureRequestError
+            !pass.inProviderCall || error instanceof CaptureRequestError
               ? null
               : classifyProviderRefusal(mirrored);
           reason =
@@ -763,6 +772,11 @@ export function configureAutoCapture(
           sid,
           captureGate.evidenceContext,
         );
+        // The flag the catch site reads: set immediately before the call,
+        // cleared the moment it returns, so an error thrown after a healthy
+        // answer is not a refusal either. run() throws nothing but
+        // CaptureRequestError outside the callback.
+        pass.inProviderCall = true;
         const text = await pass.request.run((signal) =>
           generateText({
             sessionID: sid,
@@ -771,6 +785,7 @@ export function configureAutoCapture(
             signal,
           }),
         );
+        pass.inProviderCall = false;
         pass.request.finish();
         // bill our own call. `generate.text` resolves to `{ text }` and
         // nothing else — no `usage`, no `tokens` (probed against the running
