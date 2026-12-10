@@ -150,7 +150,10 @@ async function knownRowsFor(reader: Reader): Promise<string> {
 // registrations strangers - one compaction could pay for two model calls on
 // one transcript. Same module-level shape as `turns` in src/lock.ts; the key
 // names the trigger, so measuring one trigger is still not confounded by the
-// other having fired moments ago.
+// other having fired moments ago. The turn-cadence trigger below is the
+// third consumer of this rule: setupMemory may run more than once per
+// process, and every trigger that computes per-session state must compute it
+// once for the process, not once per registration.
 const lastCaptureRun = new Map<string, number>();
 
 const CAPTURE_COOLDOWN_MS = 5 * 60_000;
@@ -176,6 +179,49 @@ function captureCooldownPasses(
 /** Clear the cooldown windows (tests; also what a process restart does). */
 export function resetCaptureCooldowns(): void {
   lastCaptureRun.clear();
+}
+
+// Turn-cadence state, shared by EVERY setup() registration for the same
+// reason as the cooldown above: the host bus delivers each usage receipt to
+// every live registration, and per-closure counters, freshness memory, and
+// in-flight flags made two registrations strangers - one turn boundary could
+// pay for two identical model calls. All three live together per session:
+// freshness is the single dedupe point (the first registration to handle a
+// receipt marks it seen, and every other registration's copy of the same
+// receipt is not fresh), the counter fires the modulo once process-wide, and
+// the in-flight flag suppresses ticks from any registration while a pass
+// runs - including the capture's own usage. No time cooldown: the counter is
+// the cadence.
+type TurnCadenceEntry = {
+  count: number;
+  inFlight: boolean;
+  seen: { total: string | null; messages: Set<string> };
+};
+
+const turnCadenceState = new Map<string, TurnCadenceEntry>();
+
+function turnCadenceEntry(sid: string): TurnCadenceEntry {
+  let entry = turnCadenceState.get(sid);
+  if (!entry) {
+    // Sessions churn and a long-lived server must not grow one entry per
+    // session forever; oldest-inserted go first (the cooldown's rule).
+    if (turnCadenceState.size > 2000) {
+      for (const k of [...turnCadenceState.keys()].slice(0, 1000))
+        turnCadenceState.delete(k);
+    }
+    entry = {
+      count: 0,
+      inFlight: false,
+      seen: { total: null, messages: new Set() },
+    };
+    turnCadenceState.set(sid, entry);
+  }
+  return entry;
+}
+
+/** Clear the shared turn-cadence state (tests; also what a process restart does). */
+export function resetTurnCadenceState(): void {
+  turnCadenceState.clear();
 }
 
 // Provider-refusal suppression, module-level like the cooldown map above:
@@ -1519,6 +1565,12 @@ export function configureAutoCapture(
       // session. No time cooldown: the counter IS the cadence (that is the
       // knob under measurement).
       //
+      // The cadence state - counter, freshness memory, in-flight flag - is
+      // module-level and shared by every registration, like the cooldown:
+      // the host bus delivers each receipt to every live registration, and
+      // per-closure state made two registrations strangers (one turn
+      // boundary, two identical passes).
+      //
       // A receipt counts when it is new to accounting, mirroring the rules
       // in src/status/usage.ts: a cumulative (or message-less) receipt is a
       // session total, and a total already seen for the session does not
@@ -1531,30 +1583,14 @@ export function configureAutoCapture(
       //
       // The per-session in-flight rule suppresses ticks while a pass runs,
       // which absorbs the capture's own generateText usage events while it
-      // is in flight. A usage event delivered after the pass completes is
-      // counted like any other, so at cadence 1 a late event can schedule
-      // the next pass; that is the most aggressive setting this knob
-      // offers, and the reason the parse above accepts a positive integer
-      // and nothing else.
+      // is in flight, from any registration. A usage event delivered after
+      // the pass completes is counted like any other, so at cadence 1 a
+      // late event can schedule the next pass; that is the most aggressive
+      // setting this knob offers, and the reason the parse above accepts a
+      // positive integer and nothing else.
       if (captureEveryNTurns > 0) {
-        const turnCounts = new Map<string, number>();
-        const turnInFlight = new Set<string>();
-        // Freshness state, keyed and evicted like turnCounts: a long-lived
-        // process must not grow one entry per session forever.
-        const turnSeen = new Map<
-          string,
-          { total: string | null; messages: Set<string> }
-        >();
         const isFreshUsage = (sid: string, usage: SessionUsage): boolean => {
-          let seen = turnSeen.get(sid);
-          if (!seen) {
-            if (turnSeen.size > 2000) {
-              for (const k of [...turnSeen.keys()].slice(0, 1000))
-                turnSeen.delete(k);
-            }
-            seen = { total: null, messages: new Set() };
-            turnSeen.set(sid, seen);
-          }
+          const { seen } = turnCadenceEntry(sid);
           if (usage.cumulative || usage.messageID === undefined) {
             const snapshot = [
               usage.input,
@@ -1575,28 +1611,24 @@ export function configureAutoCapture(
           if (controller.signal.aborted) return;
           // Freshness first, so a stale snapshot never counts even when no
           // pass is in flight, and a fresh one dropped mid-pass (the rule
-          // below) does not tick again after the pass.
+          // below) does not tick again after the pass. This ordering is also
+          // what makes the shared state the single dedupe point for bus
+          // delivery: the first registration to handle a receipt marks it
+          // seen, and every other registration's copy is not fresh.
           if (!isFreshUsage(sid, usage)) return;
-          if (turnInFlight.has(sid)) return;
-          const next = (turnCounts.get(sid) ?? 0) + 1;
-          // Sessions churn and a long-lived process must not grow one entry
-          // per session forever; oldest-inserted go first (the cooldown's
-          // rule).
-          if (turnCounts.size > 2000) {
-            for (const k of [...turnCounts.keys()].slice(0, 1000))
-              turnCounts.delete(k);
-          }
-          turnCounts.set(sid, next);
-          if (next % captureEveryNTurns !== 0) return;
-          turnInFlight.add(sid);
+          const entry = turnCadenceEntry(sid);
+          if (entry.inFlight) return;
+          entry.count += 1;
+          if (entry.count % captureEveryNTurns !== 0) return;
+          entry.inFlight = true;
           // Same sync freeze as the other triggers: the gate context is
           // resolved before the first await, so a session move mid-pass
           // cannot re-stamp receipts.
           const opGate = bindCapture(sid);
           return track(
-            runPass(sid, "turn", opGate).finally(() =>
-              turnInFlight.delete(sid),
-            ),
+            runPass(sid, "turn", opGate).finally(() => {
+              entry.inFlight = false;
+            }),
           );
         };
       }

@@ -4,7 +4,7 @@
 // cadence modulo, and the in-flight rule. The usage hook in events.ts owns
 // the containment: a throw from the trigger cannot reach the host's event
 // subscription, which opencode awaits inside its own loop.
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +29,9 @@ import { registerHooks } from "../../src/runtime/events.ts";
 import {
   configureAutoCapture,
   resetCaptureCooldowns,
+  resetTurnCadenceState,
 } from "../../src/runtime/capture.ts";
+import { ev, readEvidenceLog } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 const FACT = "The nightly archive job keeps fourteen days of tarballs.";
@@ -53,6 +55,7 @@ beforeEach(() => {
   setRepoScope(null);
   resetState();
   resetCaptureCooldowns();
+  resetTurnCadenceState(); // cadence state is module-level too, for the same reason as the cooldown
   resetCaptureCursors();
 });
 
@@ -292,4 +295,81 @@ test("a synchronous throw from the trigger cannot end usage accounting", async (
     output: 2,
   });
   expect(measuredTurns.has("thrower")).toBe(true);
+});
+
+// The host bus delivers each usage receipt to every live registration, and
+// every registration runs setupMemory, which builds its own capture closure.
+// Per-closure cadence state made two registrations strangers: one turn
+// boundary reached two counters that were strangers, and paid for two
+// identical model calls. The cadence state is module-level now, keyed by
+// session; freshness is the single dedupe point for bus delivery.
+describe("cadence state shared across registrations", () => {
+  test("one turn boundary, two live registrations, exactly ONE model call", async () => {
+    const a = cadenceFixture(2);
+    const b = cadenceFixture(2);
+    try {
+      const receipts: SessionUsage[] = [
+        {
+          sessionID: "writer",
+          messageID: "turn-1",
+          input: 100,
+          read: 10,
+          write: 20,
+          output: 30,
+        },
+        {
+          sessionID: "writer",
+          messageID: "turn-2",
+          input: 110,
+          read: 10,
+          write: 20,
+          output: 32,
+        },
+      ];
+      // Delivery the way the host bus does: every live registration receives
+      // every receipt. Each boundary is joined before the next is delivered,
+      // so a pass the first receipt schedules has finished by the time the
+      // second arrives - the double-count shape fires there, not under the
+      // in-flight guard.
+      for (const usage of receipts) {
+        const work: Promise<unknown>[] = [];
+        for (const f of [a, b]) {
+          const p = f.capture.onTurnCapture?.("writer", usage);
+          if (p) work.push(p);
+        }
+        await Promise.allSettled(work);
+      }
+      expect(a.calls.length + b.calls.length).toBe(1);
+      const starts = ev(readEvidenceLog(), "auto_capture_start");
+      expect(starts).toHaveLength(1);
+    } finally {
+      await a.capture.cleanup?.();
+      await b.capture.cleanup?.();
+    }
+  });
+
+  test("the reset clears the cadence state, so the same receipt counts again", async () => {
+    // What a process restart does: freshness and count start from one again,
+    // so a receipt delivered before the restart is fresh and first-count after
+    // it. A counter outside the shared state survives the reset and fires the
+    // modulo one receipt early.
+    const a = cadenceFixture(2);
+    const receipt: SessionUsage = {
+      sessionID: "writer",
+      messageID: "turn-1",
+      input: 100,
+      read: 10,
+      write: 20,
+      output: 30,
+    };
+    try {
+      await a.capture.onTurnCapture?.("writer", receipt);
+      expect(a.calls).toHaveLength(0);
+      resetTurnCadenceState();
+      await a.capture.onTurnCapture?.("writer", receipt);
+      expect(a.calls).toHaveLength(0);
+    } finally {
+      await a.capture.cleanup?.();
+    }
+  });
 });

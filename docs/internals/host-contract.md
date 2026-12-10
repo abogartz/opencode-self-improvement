@@ -66,6 +66,9 @@ directories are covered automatically.
   abandoned late answers when a host cannot cancel the underlying operation.
   Shared policy owns
   cooldowns, model selection, redaction, write gates and request deadlines.
+  `setupMemory` may be called more than once per process - hosts treat this as
+  normal; per-session capture state is process-wide, so N registrations do not
+  pay for N passes.
 - **Usage:** distinguish cumulative versus incremental receipts and update the
   same message instead of double-counting streaming revisions. Unknown reasoning
   tokens remain unknown. Token receipts are not a billing ledger or delivery proof.
