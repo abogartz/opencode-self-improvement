@@ -75,6 +75,7 @@ interface ChildEnv {
   sid: string;
   holdMs: number;
   limit?: string;
+  model?: string;
   timeoutMs?: number;
   crashAfterMs?: number;
   retries?: number;
@@ -105,6 +106,7 @@ function spawnChild(
       OSI_CHILD_HOLD_MS: String(env.holdMs),
       OSI_CHILD_REPO: join(root, "repo"),
       ...(env.limit !== undefined ? { OSI_CHILD_LIMIT: env.limit } : {}),
+      ...(env.model !== undefined ? { OSI_CHILD_MODEL: env.model } : {}),
       ...(env.timeoutMs !== undefined
         ? { OSI_CHILD_TIMEOUT_MS: String(env.timeoutMs) }
         : {}),
@@ -251,6 +253,45 @@ describe("cross-process seat gate", () => {
     for (const r of results) {
       expect(childSummary(r).passDone).toBe(true);
     }
+  }, 30_000);
+
+  test("different model refs under one store root share the one seat", async () => {
+    // The owner's named case: a person may run dual models for one
+    // session, and the plugin still must not use more than one seat at a
+    // time. The key is a constant — model-independent — so children on
+    // DIFFERENT model refs queue behind each other exactly like children
+    // on the same ref.
+    const K = 3;
+    const models = ["fake/alpha", "fake/beta", "fake/gamma"];
+    const children: ChildHandle[] = [];
+    for (let i = 0; i < K; i++) {
+      children.push(
+        spawnChild(root, eventsFile, {
+          sid: `ses-refs-${i}`,
+          model: models[i],
+          holdMs: 400,
+          timeoutMs: 4000,
+        }),
+      );
+      if (i < K - 1) await sleep(150);
+    }
+    const results = await allSettledOrTimeout(children, 60_000);
+    const events = readEvents(eventsFile);
+    const peak = peakConcurrency(events);
+    expect(peak).toBeLessThanOrEqual(1);
+    // Every child still completed: the gate serializes, it does not drop.
+    expect(results.every((r) => r.code === 0)).toBe(true);
+    for (const r of results) {
+      const s = childSummary(r);
+      expect(s.passDone).toBe(true);
+      expect(s.modelCalls).toBe(1);
+    }
+    // And the three model refs really were different — the measurement is
+    // about refs, not three copies of one ref.
+    const startModels = new Set(
+      events.filter((e) => e.ev === "start").map((e) => e.model),
+    );
+    expect(startModels.size).toBe(K);
   }, 30_000);
 
   test("a holder killed mid-model-call frees the seat within the claim TTL, never before", async () => {

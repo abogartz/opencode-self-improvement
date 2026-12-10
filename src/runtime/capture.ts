@@ -89,7 +89,11 @@ import {
   sessionModel,
   type SessionModelRef,
 } from "../capture/session-model.ts";
-import { admitCaptureSeat, releaseSeatClaim } from "../capture/seat-gate.ts";
+import {
+  admitCaptureSeat,
+  GLOBAL_SEAT_KEY,
+  releaseSeatClaim,
+} from "../capture/seat-gate.ts";
 import {
   flattenTranscript,
   splitTranscript,
@@ -759,25 +763,28 @@ export function configureAutoCapture(
         }
         // The cross-process seat gate. Every decision above is in-process:
         // this pass can still wait for a seat the OTHER processes of this
-        // store root are already using. The key is the resolved ref — the
-        // same string the evidence model= lines carry and the refusal entry
-        // keys on (one derivation, modelRefTag) — so three projects sharing
-        // one seat share the gate and two seats never block each other. No
-        // endpoint is classified: the model ref is the finest stable seat
-        // identity the host interface offers. Placement is after every skip
+        // store root are already using. The key is a CONSTANT — one seat
+        // for the whole install: every session and every capture model in
+        // the store root competes for the same claim, so a dual-model
+        // session consumes no more than one concurrent pass. No endpoint is
+        // classified — with a constant key there is nothing to classify.
+        // The evidence model= lines keep the resolved ref (modelTag); the
+        // gate no longer consumes it. Placement is after every skip
         // decision — a deduped, cooled-down, suspended, model-less, or thin
         // pass returns above and cannot consume a slot — and before the
         // auto_capture_start receipt: the receipt still means exactly one
         // thing, the pass reached the model call, and a gated pass must not
         // write it. A deferred pass keeps its window: the cursor advances
         // only on a completed pass, so the next trigger mines everything
-        // since the last real pass.
-        if (captureSeatLimit > 0 && modelTag !== undefined) {
+        // since the last real pass. The condition is the limit alone: the
+        // no-model skip above guarantees a resolved model, and the key does
+        // not read it.
+        if (captureSeatLimit > 0) {
           const seatWaitBudgetMs = Math.floor(
             requestTimeoutMs * SEAT_ADMISSION_WAIT_FRACTION,
           );
           const admission = await admitCaptureSeat({
-            seatKey: modelTag,
+            seatKey: GLOBAL_SEAT_KEY,
             limit: captureSeatLimit,
             ttlMs: requestTimeoutMs + SEAT_GATE_TTL_MARGIN_MS,
             waitBudgetMs: seatWaitBudgetMs,

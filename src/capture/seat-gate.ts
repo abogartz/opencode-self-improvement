@@ -3,12 +3,15 @@
 // coordination in runtime/capture.ts (cooldowns, turn cadence, the in-flight
 // set) stops at the process boundary: every terminal sharing one store root
 // runs its own copy and stacks its own passes. This gate is the cross-process
-// half — a pass claims its seat (the resolved model ref) before the model
-// call, and the claim bounds how many passes may be in flight at that seat AT
-// ONCE, across every process sharing the store root. The key is the model
-// ref, so three projects on one seat share the gate and two seats never block
-// each other; no endpoint is classified, because the plugin layer cannot see
-// one (the host resolves it inside generate.text).
+// half — a pass claims its seat before the model call, and the claim bounds
+// how many passes may be in flight at that seat AT ONCE, across every process
+// sharing the store root. The seat is a CONSTANT — `GLOBAL_SEAT_KEY`,
+// model-independent and provider-independent: one seat for the whole opencode
+// install, because a person may run dual models for one session and the
+// plugin still must not use more than one seat at a time. The gate database
+// lives under the store root, so the constant key inside a per-root database
+// IS one seat per install. No endpoint is classified — with a constant key
+// there is nothing to classify.
 //
 // The mechanism follows the store's own coordination conventions
 // (src/store/lock.ts): node:sqlite — already a hard dependency of every
@@ -46,6 +49,13 @@ import { safeErrorMessage } from "../telemetry/record.ts";
  * seat key inside one transaction.
  */
 const GATE_DB_NAME = ".capture-gate.sqlite";
+
+// The seat key is a constant: one seat for the whole install. The gate
+// database lives under the store root, so every pass in the store root
+// competes for the same single seat — a dual-model session consumes no more
+// than one concurrent capture pass. Internal, never a config knob, and stable
+// across the process lifetime, so every claim row reads the same.
+export const GLOBAL_SEAT_KEY = "global";
 
 // A long-lived process sees one store root per environment, but tests churn
 // roots; the cache is bounded the way the cooldown map's is, oldest-inserted
@@ -255,8 +265,9 @@ function admitOnce(
 }
 
 export interface SeatGateAdmitOptions {
-  /** The seat key: the resolved model ref string — the same derivation the
-   * evidence `model=` lines and the refusal entries carry (modelRefTag). */
+  /** The seat key: callers pass `GLOBAL_SEAT_KEY` — the constant install
+   * seat. The gate never derives a key from a model, a provider or a
+   * session. */
   seatKey: string;
   /** Concurrent-pass bound for this seat. Callers skip the gate entirely at
    * 0 (unlimited, today's behavior); this module never sees 0. */

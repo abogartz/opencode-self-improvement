@@ -12,6 +12,8 @@
 // Usage: spawned by test/capture/seat-gate-cross-process.test.ts. Env:
 //   OSI_CHILD_SID, OSI_CHILD_EVENTS, OSI_CHILD_HOLD_MS, OSI_CHILD_REPO,
 //   OSI_CHILD_LIMIT (captureSeatLimit; "default" omits it),
+//   OSI_CHILD_MODEL (captureModel; defaults to "fake/seat" — the shared-seat
+//   test varies it so children hold DIFFERENT model refs),
 //   OSI_CHILD_TIMEOUT_MS (captureRequestTimeoutMs),
 //   OSI_CHILD_CADENCE (captureEveryNTurns, default 1 — enables the retry loop),
 //   OSI_CHILD_RETRIES (turn receipts to fire after the first pass; 0 = stop),
@@ -94,7 +96,7 @@ const host = {
 
 const options: Record<string, unknown> = {
   autoCapture: true,
-  captureModel: "fake/seat",
+  captureModel: process.env.OSI_CHILD_MODEL ?? "fake/seat",
 };
 const limitOpt = process.env.OSI_CHILD_LIMIT;
 if (limitOpt !== undefined && limitOpt !== "default") {

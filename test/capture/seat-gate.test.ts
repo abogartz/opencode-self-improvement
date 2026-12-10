@@ -1,6 +1,7 @@
-// The seat gate, in one process: the key derivation, the legitimate hold,
-// the deferred pass's preserved window, the seat keying (same seat shares,
-// different seats never block), the fail-open path, the knob's parse, the
+// The seat gate, in one process: the constant key (model-independent, one
+// seat per install), the legitimate hold, the deferred pass's preserved
+// window, the seat keying (different model refs share the one seat), the
+// fail-open path, the knob's parse, the
 // suspension interaction, and the idle/compaction serialization consequence.
 // The cross-process bound itself is pinned in seat-gate-cross-process.test.ts;
 // everything here runs the REAL admission path (configureAutoCapture) against
@@ -17,6 +18,7 @@ import {
 import {
   admitCaptureSeat,
   closeAllGateDatabases,
+  GLOBAL_SEAT_KEY,
   heldGateDatabases,
   releaseSeatClaim,
   seatGateDbExists,
@@ -250,10 +252,12 @@ function deferredPark(): { promise: Promise<void>; release: () => void } {
 }
 
 describe("seat gate key", () => {
-  test("the gate key equals the evidence model tag and the refusal ref format for the same pass", async () => {
-    // One derivation, three consumers: the claim row, the model= tag on the
-    // start/cost lines, and the refusal entry's ref. The strengthened form
-    // pins ALL THREE to the same string for the same pass.
+  test("the gate key is the constant install seat while the evidence model tag and refusal ref stay model-derived", async () => {
+    // The gate key is a CONSTANT — one seat for the whole install — while
+    // the model= tag on the evidence lines and the refusal entry's ref keep
+    // their model derivation (modelRefTag). The claim row pins the constant;
+    // the evidence lines and the refusal pin the model-derived strings; the
+    // two vocabularies are deliberately different now.
     const { seat, host } = fakeSeat();
     const park = deferredPark();
     seat.park = park.promise;
@@ -264,10 +268,12 @@ describe("seat gate key", () => {
     const pass = fire(capture, "ses-key");
     await waitFor(() => seat.starts.length === 1);
 
-    // Consumer 1: the claim row's seat key, read while the pass holds.
+    // Consumer 1: the claim row's seat key, read while the pass holds — the
+    // constant, and explicitly NOT the model ref.
     const claims = readClaims();
     expect(claims.length).toBe(1);
-    expect(claims[0]?.seat_key).toBe("fake/seat");
+    expect(claims[0]?.seat_key).toBe(GLOBAL_SEAT_KEY);
+    expect(claims[0]?.seat_key).not.toBe("fake/seat");
     expect(claims[0]?.holder_pid).toBe(process.pid);
     // The TTL bound: request timeout (default 60 s) + margin, and never
     // below the request timeout — a shorter TTL would expire a live holder.
@@ -277,13 +283,13 @@ describe("seat gate key", () => {
     park.release();
     await pass;
 
-    // Consumer 2: the model= tag the evidence lines carry.
+    // Consumer 2: the model= tag the evidence lines carry — still the
+    // resolved model ref, untouched by the constant gate key.
     const startLine = evidenceOf("auto_capture_start")[0];
     const costLine = evidenceOf("capture_cost")[0];
     expect(String(startLine?.model)).toBe("fake/seat");
     expect(String(costLine?.model)).toBe("fake/seat");
-    expect(claims[0]?.seat_key).toBe(String(startLine?.model));
-    expect(claims[0]?.seat_key).toBe(String(costLine?.model));
+    expect(String(startLine?.model)).not.toBe(claims[0]?.seat_key);
 
     // Consumer 3: the refusal entry's ref. A rate-limit refusal records the
     // ref through the same derivation; the suppression check compares it
@@ -434,11 +440,63 @@ describe("deferred-pass window", () => {
 });
 
 describe("seat keying", () => {
-  test("same seat shares the gate across sessions; different seats never block each other", async () => {
-    // Same seat, two sessions: the second waits (the legitimate-hold test
-    // pins that). Different seats, one store root: the second is admitted
-    // at once while the first still holds — the key is the resolved ref,
-    // not the store, and no endpoint is classified anywhere.
+  test("different model refs under one store root share the one seat", async () => {
+    // The owner's named case, in-process form: two captures on DIFFERENT
+    // model refs — a dual-model situation — compete for the same single
+    // claim. The second waits out its own budget and defers; it never
+    // reaches the model while the first holds. The gate key is a constant,
+    // so the model ref decides what the evidence lines name, not who waits.
+    const seatA = fakeSeat();
+    const seatB = fakeSeat();
+    const parkA = deferredPark();
+    seatA.seat.park = parkA.promise;
+    const captureA = arm(seatA.host, {
+      captureModel: "fake/seat",
+      captureEveryNTurns: 1,
+    });
+    // A short request timeout so the second capture's wait budget (half of
+    // it) runs out quickly instead of the default thirty seconds.
+    const captureB = arm(seatB.host, {
+      captureModel: "fake/other",
+      captureEveryNTurns: 1,
+      captureRequestTimeoutMs: 600,
+    });
+
+    const holder = fire(captureA, "ses-a");
+    await waitFor(() => seatA.seat.starts.length === 1);
+
+    // A different model ref fires while the first is still parked: same
+    // seat, so it waits, defers, and never reaches its model.
+    await fire(captureB, "ses-b");
+    expect(seatB.seat.starts.length).toBe(0);
+    const deferred = evidenceOf("auto_capture_deferred").find(
+      (f) => String(f.session) === "ses-b",
+    );
+    expect(deferred).toBeDefined();
+    expect(String(deferred?.model)).toBe("fake/other");
+    expect(String(deferred?.trigger)).toBe("turn");
+    // One claim, constant key — the second capture never inserted a row.
+    const claims = readClaims();
+    expect(claims.length).toBe(1);
+    expect(claims[0]?.seat_key).toBe(GLOBAL_SEAT_KEY);
+
+    // The seat free, the other model ref is admitted — the bound
+    // serializes, it does not exclude.
+    parkA.release();
+    await holder;
+    seatB.seat.park = undefined;
+    await fire(captureB, "ses-b");
+    expect(seatB.seat.starts.length).toBe(1);
+    await captureA.cleanup?.();
+    await captureB.cleanup?.();
+  });
+
+  test("at limit two, one pass's release leaves the sibling claim intact", async () => {
+    // The sibling-claim hazard under the constant key: two passes of ONE
+    // process hold two claims on the SAME seat (limit 2). The first release
+    // must remove its own claim only — a release keyed by holder process
+    // would delete the sibling's live claim here and free the seat under
+    // it. This is the shape the pid-keyed-release mutant must turn red.
     const seatA = fakeSeat();
     const seatB = fakeSeat();
     const parkA = deferredPark();
@@ -448,36 +506,33 @@ describe("seat keying", () => {
     const captureA = arm(seatA.host, {
       captureModel: "fake/seat",
       captureEveryNTurns: 1,
+      captureSeatLimit: 2,
     });
     const captureB = arm(seatB.host, {
       captureModel: "fake/other",
       captureEveryNTurns: 1,
+      captureSeatLimit: 2,
     });
 
     const holder = fire(captureA, "ses-a");
     await waitFor(() => seatA.seat.starts.length === 1);
-    // The other seat fires while the first is still parked: admitted at
-    // once, no deferral line.
     const other = fire(captureB, "ses-b");
     await waitFor(() => seatB.seat.starts.length === 1);
-    expect(
-      evidenceOf("auto_capture_deferred").some(
-        (f) => String(f.session) === "ses-b",
-      ),
-    ).toBe(false);
-    // Both claims coexist, under their own seat keys.
+    // Both hold, under the one constant key.
     const claims = readClaims();
-    expect(claims.map((c) => c.seat_key).sort()).toEqual([
-      "fake/other",
-      "fake/seat",
-    ]);
+    expect(claims.length).toBe(2);
+    expect(new Set(claims.map((c) => c.seat_key))).toEqual(
+      new Set([GLOBAL_SEAT_KEY]),
+    );
+
     parkB.release();
     await other;
     // B's release removed B's claim only: A is still parked, still holding,
-    // in the SAME process — a release keyed by holder process instead of by
-    // claim would delete A's live claim here and free the seat under it.
+    // in the SAME process.
     const remaining = readClaims();
-    expect(remaining.map((c) => c.seat_key)).toEqual(["fake/seat"]);
+    expect(remaining.length).toBe(1);
+    expect(remaining[0]?.seat_key).toBe(GLOBAL_SEAT_KEY);
+
     parkA.release();
     await holder;
     await captureA.cleanup?.();
