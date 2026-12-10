@@ -9,6 +9,14 @@
 // share one mkdtemp store root via OPENCODE_MEMORY_DIR. The operator's store
 // path appears in no child command or environment.
 //
+// Startup is separated from execution: children write boot and ready markers,
+// the runner waits for the ready markers within its own budget, then releases
+// them one at a time — so slow startup is absorbed by the ready wait instead
+// of eating the execution budgets, the race starts from a common line, and a
+// child that never reaches ready is named by marker stage in the dump. The
+// release stagger stays far below the hold windows, so the children still
+// genuinely race for the seat.
+//
 // Three properties are pinned:
 //   - N=1 (the default): peak concurrency never exceeds 1, and every pass
 //     still completes — the gate serializes, it does not drop.
@@ -25,6 +33,8 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -36,6 +46,40 @@ import { removeStore } from "../helpers/remove-store.ts";
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = dirname(dirname(here));
 const childScript = join(here, "seat-gate-child.ts");
+
+// The readiness/release harness. Startup is separated from execution: the
+// child writes boot and ready markers, the runner waits for the ready
+// markers within READY_BUDGET_MS, then releases the children one at a time
+// RELEASE_STAGGER_MS apart — close enough that the arrivals still overlap
+// the seat holds (the race stays real), far enough that the spawn schedule
+// does not decide who meets an occupied seat. The budget ladder, top down:
+// the ready wait (bounded here) happens first; the child's self-exit
+// deadline (OSI_CHILD_DEADLINE_MS, default 10 s) counts from the release;
+// the runner's kill-and-report budget (RUNNER_BUDGET_MS) also counts from
+// the release and sits above the child deadline; the test timeout (30 s)
+// bounds ready wait + release + runner budget with margin. So a slow child
+// is always named — by marker stage, by self-exit summary, or by the
+// runner's kill line — before the test can die and tear the root down.
+const READY_BUDGET_MS = 15_000;
+const RUNNER_BUDGET_MS = 12_000;
+const CRASH_START_BUDGET_MS = 4_000;
+const SIBLING_RUNNER_BUDGET_MS = 10_000;
+const RELEASE_STAGGER_MS = 150;
+// Non-vacuity floor: with the release stagger this small against the hold
+// windows the contention tests use, at least one child must demonstrably
+// have waited at the gate. A harness that staggered the release so widely
+// that nobody ever waits would pass the peak bound trivially and stop
+// guarding anything; this pin is what turns that harness red.
+const MIN_OBSERVED_WAIT_MS = 100;
+
+interface Readiness {
+  sid: string;
+  spawnTs: number;
+  booted: boolean;
+  bootTs: number | null;
+  ready: boolean;
+  readyTs: number | null;
+}
 
 type SeatEvent = {
   ev: "start" | "end";
@@ -93,6 +137,7 @@ interface ChildEnv {
 interface ChildHandle {
   sid: string;
   out: string;
+  spawnTs: number;
   done: Promise<{
     code: number | null;
     signal: NodeJS.Signals | null;
@@ -104,8 +149,10 @@ interface ChildHandle {
 function spawnChild(
   root: string,
   eventsFile: string,
+  ctrlDir: string,
   env: ChildEnv,
 ): ChildHandle {
+  const spawnTs = Date.now();
   const child = spawn("bun", [childScript], {
     cwd: repoRoot,
     env: {
@@ -114,6 +161,7 @@ function spawnChild(
       OPENCODE_COMMANDS_DIR: join(root, "commands"),
       OSI_CHILD_SID: env.sid,
       OSI_CHILD_EVENTS: eventsFile,
+      OSI_CHILD_CTRL: ctrlDir,
       OSI_CHILD_HOLD_MS: String(env.holdMs),
       OSI_CHILD_REPO: join(root, "repo"),
       ...(env.limit !== undefined ? { OSI_CHILD_LIMIT: env.limit } : {}),
@@ -146,7 +194,7 @@ function spawnChild(
   }>((resolve) => {
     child.on("close", (code, signal) => resolve({ code, signal, out }));
   });
-  return { sid: env.sid, out, done, proc: child };
+  return { sid: env.sid, out, spawnTs, done, proc: child };
 }
 
 function childSummary(result: { out: string }): Record<string, unknown> {
@@ -171,6 +219,97 @@ async function waitForEvent(
       throw new Error(`waitForEvent timed out after ${timeoutMs}ms`);
     await sleep(25);
   }
+}
+
+// The marker files the child writes: one JSON line each, read best-effort.
+// A marker that exists but does not parse still proves the child got there.
+function markerTs(file: string): number | null {
+  try {
+    const lines = readFileSync(file, "utf8").trim().split("\n");
+    const last = lines[lines.length - 1];
+    if (!last) return null;
+    const parsed = JSON.parse(last) as { ts?: number };
+    return typeof parsed.ts === "number" ? parsed.ts : null;
+  } catch {
+    return null;
+  }
+}
+
+// Wait for every child's ready marker, within the ready budget. Never
+// throws: a child that is not ready by the deadline is reported as such,
+// and the caller's assertions and dump name it — a readiness failure with
+// no attribution material is the silence this harness exists to remove.
+async function waitForReady(
+  children: ChildHandle[],
+  ctrlDir: string,
+  budgetMs: number,
+): Promise<Readiness[]> {
+  const start = Date.now();
+  for (;;) {
+    const readiness = children.map((c) => {
+      const bootFile = join(ctrlDir, `boot-${c.sid}`);
+      const readyFile = join(ctrlDir, `ready-${c.sid}`);
+      const booted = existsSync(bootFile);
+      const ready = existsSync(readyFile);
+      return {
+        sid: c.sid,
+        spawnTs: c.spawnTs,
+        booted,
+        bootTs: booted ? markerTs(bootFile) : null,
+        ready,
+        readyTs: ready ? markerTs(readyFile) : null,
+      };
+    });
+    if (readiness.every((r) => r.ready) || Date.now() - start > budgetMs) {
+      return readiness;
+    }
+    await sleep(10);
+  }
+}
+
+// The staggered release: one release file per child, RELEASE_STAGGER_MS
+// apart. The children still race — the stagger is far below the hold
+// windows, so arrivals land inside other children's seat holds — but the
+// spawn schedule no longer decides the order they meet the seat in.
+async function releaseChildren(
+  children: ChildHandle[],
+  ctrlDir: string,
+): Promise<void> {
+  for (let i = 0; i < children.length; i++) {
+    writeFileSync(join(ctrlDir, `go-${children[i].sid}`), String(Date.now()));
+    if (i < children.length - 1) await sleep(RELEASE_STAGGER_MS);
+  }
+}
+
+// How long this child actually waited at the gate: release seen to claim
+// first observed. Null when either end is missing. This is the contention
+// evidence — a child that arrived to an empty seat has a wait near zero;
+// a child that queued behind a hold has a wait spanning it.
+function observedWaitMs(summary: Record<string, unknown>): number | null {
+  const go = summary.goSeenTs;
+  const claim = summary.claimFirstSeenTs;
+  if (typeof go !== "number" || typeof claim !== "number") return null;
+  return claim - go;
+}
+
+// The stage a child died or stalled at, named from the markers and events
+// alone: spawn (the process never ran), init (booted, never armed the
+// subscription), model-call (a model call started but never ended),
+// release (ready, release never seen), or admission (released, no model
+// call started). "completed" when both brackets exist. The dump carries
+// this so the next red names its stage without a re-run.
+function hangStage(
+  r: Readiness,
+  goSeenTs: number | null,
+  started: boolean,
+  ended: boolean,
+): string {
+  if (!r.booted) return "spawn-hang";
+  if (!r.ready) return "init-hang";
+  if (started && !ended) return "model-call-hang";
+  if (started && ended) return "completed";
+  if (goSeenTs === null) return "release-hang";
+  return "admission-hang";
 }
 
 // The runner's kill-and-report: a child that never exits must not eat the
@@ -251,6 +390,7 @@ function dumpSeatGateDiagnostics(
   }>,
   events: SeatEvent[],
   peak: number,
+  readiness?: Readiness[],
 ): void {
   try {
     const rawLines = existsSync(eventsFile)
@@ -289,6 +429,45 @@ function dumpSeatGateDiagnostics(
       }
     }
     const summaries = results.map(childSummary);
+    // Per-child readiness attribution: the marker stages and the observed
+    // gate wait, so a red run names the hang stage (spawn / init / release /
+    // admission / model-call) from this one line instead of a re-run. The
+    // release reading comes from the child's go-seen marker, not its
+    // summary: a child the runner kills never prints a summary, and its
+    // markers are the only record that survives.
+    const childAttribution = results.map((r, i) => {
+      const summary = summaries[i] ?? {};
+      const goSeenMarkFile = join(ctrlDir, `go-seen-${children[i]?.sid}`);
+      const goSeen = existsSync(goSeenMarkFile)
+        ? markerTs(goSeenMarkFile)
+        : null;
+      const started = events.some(
+        (e) => e.sid === children[i]?.sid && e.ev === "start",
+      );
+      const ended = events.some(
+        (e) => e.sid === children[i]?.sid && e.ev === "end",
+      );
+      const mark = readiness?.[i];
+      return {
+        sid: children[i]?.sid,
+        code: r.code,
+        signal: r.signal,
+        outTail: r.out.slice(-300),
+        booted: mark?.booted ?? null,
+        bootTs: mark?.bootTs ?? null,
+        ready: mark?.ready ?? null,
+        readyTs: mark?.readyTs ?? null,
+        readyLagMs:
+          mark && typeof mark.readyTs === "number"
+            ? mark.readyTs - mark.spawnTs
+            : null,
+        goSeenTs: goSeen,
+        waitMs: observedWaitMs(summary as Record<string, unknown>),
+        hangStage: mark
+          ? hangStage(mark, goSeen, started, ended)
+          : "no-readiness-record",
+      };
+    });
     console.log(
       "SEAT-GATE-DIAG " +
         JSON.stringify({
@@ -301,12 +480,7 @@ function dumpSeatGateDiagnostics(
           rootListing,
           memoryListing,
           eventsFileExists: existsSync(eventsFile),
-          children: results.map((r, i) => ({
-            sid: children[i]?.sid,
-            code: r.code,
-            signal: r.signal,
-            outTail: r.out.slice(-300),
-          })),
+          children: childAttribution,
           summaries,
           finalClaims,
         }),
@@ -318,6 +492,7 @@ function dumpSeatGateDiagnostics(
 
 let root: string;
 let eventsFile: string;
+let ctrlDir: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "osi-seat-gate-xp-"));
@@ -325,10 +500,14 @@ beforeEach(() => {
   mkdirSync(join(root, "memory"), { recursive: true });
   mkdirSync(join(root, "commands"), { recursive: true });
   mkdirSync(join(root, "repo"), { recursive: true });
+  // The harness control dir (boot/ready/release markers) lives outside the
+  // store root: the dump's root listing stays a listing of the store.
+  ctrlDir = mkdtempSync(join(tmpdir(), "osi-seat-gate-ctrl-"));
 });
 
 afterEach(() => {
   removeStore(root);
+  rmSync(ctrlDir, { recursive: true, force: true });
 });
 
 describe("cross-process seat gate", () => {
@@ -337,7 +516,7 @@ describe("cross-process seat gate", () => {
     const children: ChildHandle[] = [];
     for (let i = 0; i < K; i++) {
       children.push(
-        spawnChild(root, eventsFile, {
+        spawnChild(root, eventsFile, ctrlDir, {
           sid: `ses-gate-${i}`,
           // The default limit: no OSI_CHILD_LIMIT, the gate is on at 1.
           holdMs: 400,
@@ -345,25 +524,22 @@ describe("cross-process seat gate", () => {
           // serialized queue: three 400 ms holds plus backoff overshoot
           // still fit the 2000 ms budget a pass waits with.
           timeoutMs: 4000,
-          // Budget ladder: the child self-exits at 15 s (naming itself in
-          // the summary), the runner kills and reports at 20 s, the test
-          // timeout is 30 s — so a hung child is always reported before the
-          // test dies and its store root gets torn down mid-diagnostics.
-          deadlineMs: 15_000,
         }),
       );
-      // Stagger so all K passes are inside the seat hold window together.
-      if (i < K - 1) await sleep(150);
     }
-    // The runner budget stays below the test timeout: a hung child gets
-    // killed and named in the report before the test itself can die and
-    // tear the store root down mid-diagnostics.
-    const results = await allSettledOrTimeout(children, 20_000);
+    // Readiness first: the ready wait carries the startup budget, so the
+    // runner budget below only has to cover execution. The staggered
+    // release keeps the race real — the arrivals still land inside each
+    // other's seat holds.
+    const readiness = await waitForReady(children, ctrlDir, READY_BUDGET_MS);
+    await releaseChildren(children, ctrlDir);
+    const results = await allSettledOrTimeout(children, RUNNER_BUDGET_MS);
     const events = readEvents(eventsFile);
     const starts = events.filter((e) => e.ev === "start");
     const peak = peakConcurrency(events);
     const summaries = results.map(childSummary);
-    dumpSeatGateDiagnostics(children, results, events, peak);
+    dumpSeatGateDiagnostics(children, results, events, peak, readiness);
+    expect(readiness.every((r) => r.ready)).toBe(true);
     expect(starts.length).toBe(K);
     expect(peak).toBeLessThanOrEqual(1);
     for (const s of summaries) {
@@ -371,6 +547,13 @@ describe("cross-process seat gate", () => {
       expect(s.modelCalls).toBe(1);
     }
     expect(results.every((r) => r.code === 0)).toBe(true);
+    // Non-vacuity: the peak bound only guards something if the gate
+    // actually serialized real arrivals — at least one child must have
+    // waited at the seat, not strolled into an empty one.
+    const waits = summaries
+      .map((s) => observedWaitMs(s))
+      .filter((w): w is number => w !== null);
+    expect(Math.max(...waits)).toBeGreaterThanOrEqual(MIN_OBSERVED_WAIT_MS);
   }, 30_000);
 
   test("N=0 leaves the seat unbounded — today's behavior at peak concurrency K", async () => {
@@ -378,23 +561,25 @@ describe("cross-process seat gate", () => {
     const children: ChildHandle[] = [];
     for (let i = 0; i < K; i++) {
       children.push(
-        spawnChild(root, eventsFile, {
+        spawnChild(root, eventsFile, ctrlDir, {
           sid: `ses-open-${i}`,
           holdMs: 800,
           limit: "0",
           timeoutMs: 4000,
         }),
       );
-      if (i < K - 1) await sleep(150);
     }
+    const readiness = await waitForReady(children, ctrlDir, READY_BUDGET_MS);
+    await releaseChildren(children, ctrlDir);
     // The runner budget stays below the test timeout: a hung child gets
     // killed and named in the report before the test itself can die and
     // tear the store root down mid-diagnostics.
-    const results = await allSettledOrTimeout(children, 20_000);
+    const results = await allSettledOrTimeout(children, RUNNER_BUDGET_MS);
     const events = readEvents(eventsFile);
     const starts = events.filter((e) => e.ev === "start");
     const peak = peakConcurrency(events);
-    dumpSeatGateDiagnostics(children, results, events, peak);
+    dumpSeatGateDiagnostics(children, results, events, peak, readiness);
+    expect(readiness.every((r) => r.ready)).toBe(true);
     expect(starts.length).toBe(K);
     // The unlimited arm is the regression's other half: a gate that
     // bounds at N=0 has not just mis-tuned, it has stopped being opt-out.
@@ -416,27 +601,29 @@ describe("cross-process seat gate", () => {
     const children: ChildHandle[] = [];
     for (let i = 0; i < K; i++) {
       children.push(
-        spawnChild(root, eventsFile, {
+        spawnChild(root, eventsFile, ctrlDir, {
           sid: `ses-refs-${i}`,
           model: models[i],
           holdMs: 400,
           timeoutMs: 4000,
         }),
       );
-      if (i < K - 1) await sleep(150);
     }
+    const readiness = await waitForReady(children, ctrlDir, READY_BUDGET_MS);
+    await releaseChildren(children, ctrlDir);
     // The runner budget stays below the test timeout: a hung child gets
     // killed and named in the report before the test itself can die and
     // tear the store root down mid-diagnostics.
-    const results = await allSettledOrTimeout(children, 20_000);
+    const results = await allSettledOrTimeout(children, RUNNER_BUDGET_MS);
     const events = readEvents(eventsFile);
     const peak = peakConcurrency(events);
-    dumpSeatGateDiagnostics(children, results, events, peak);
+    const summaries = results.map(childSummary);
+    dumpSeatGateDiagnostics(children, results, events, peak, readiness);
+    expect(readiness.every((r) => r.ready)).toBe(true);
     expect(peak).toBeLessThanOrEqual(1);
     // Every child still completed: the gate serializes, it does not drop.
     expect(results.every((r) => r.code === 0)).toBe(true);
-    for (const r of results) {
-      const s = childSummary(r);
+    for (const s of summaries) {
       expect(s.passDone).toBe(true);
       expect(s.modelCalls).toBe(1);
     }
@@ -446,6 +633,13 @@ describe("cross-process seat gate", () => {
       events.filter((e) => e.ev === "start").map((e) => e.model),
     );
     expect(startModels.size).toBe(K);
+    // Non-vacuity: the peak bound only guards something if the gate
+    // actually serialized real arrivals — at least one child must have
+    // waited at the seat, not strolled into an empty one.
+    const waits = summaries
+      .map((s) => observedWaitMs(s))
+      .filter((w): w is number => w !== null);
+    expect(Math.max(...waits)).toBeGreaterThanOrEqual(MIN_OBSERVED_WAIT_MS);
   }, 30_000);
 
   test("a holder killed mid-model-call frees the seat within the claim TTL, never before", async () => {
@@ -456,7 +650,11 @@ describe("cross-process seat gate", () => {
     // the upper bound the gate is wedged by a dead process.
     const REQUEST_TIMEOUT_MS = 250;
     const TTL_MS = REQUEST_TIMEOUT_MS + 5_000;
-    const crasher = spawnChild(root, eventsFile, {
+    // Both children spawn up front: the crasher's race starts at the
+    // release, and the sibling's retry clock anchors to its own release,
+    // so the TTL measurement below spans crasher-start to sibling-start,
+    // both anchored to the release line.
+    const crasher = spawnChild(root, eventsFile, ctrlDir, {
       sid: "ses-crash-holder",
       holdMs: 1_500,
       timeoutMs: REQUEST_TIMEOUT_MS,
@@ -464,11 +662,45 @@ describe("cross-process seat gate", () => {
       // orphaned for the TTL to reap.
       crashAfterMs: 50,
     });
-    const startA = await waitForEvent(
-      eventsFile,
-      (e) => e.sid === "ses-crash-holder" && e.ev === "start",
-      10_000,
-    );
+    const sibling = spawnChild(root, eventsFile, ctrlDir, {
+      sid: "ses-retry-sibling",
+      holdMs: 100,
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      retries: 20,
+      retryGapMs: 300,
+      deadlineMs: 8_000,
+    });
+    const children = [crasher, sibling];
+    const readiness = await waitForReady(children, ctrlDir, READY_BUDGET_MS);
+    await releaseChildren(children, ctrlDir);
+    // The readiness wait replaced the old cold wait for the crasher's
+    // start: startup is already bounded by the ready budget, so this wait
+    // only has to cover admission after the release.
+    let startA: SeatEvent | undefined;
+    try {
+      startA = await waitForEvent(
+        eventsFile,
+        (e) => e.sid === "ses-crash-holder" && e.ev === "start",
+        CRASH_START_BUDGET_MS,
+      );
+    } catch {
+      // The crasher never started: kill it, dump with the attribution
+      // material this test owes even when the crash never happens, and
+      // fail by name instead of running the test timeout out.
+      crasher.proc.kill("SIGKILL");
+      const deadResult = await crasher.done;
+      const evs = readEvents(eventsFile);
+      dumpSeatGateDiagnostics(
+        children,
+        [deadResult, { code: null, signal: null, out: "" }],
+        evs,
+        peakConcurrency(evs),
+        readiness,
+      );
+      throw new Error(
+        `crash-holder never reached its model call within ${CRASH_START_BUDGET_MS}ms of release`,
+      );
+    }
     crasher.proc.kill("SIGKILL");
     const crashResult = await crasher.done;
     // A SIGKILLed child exits on a signal, not a code; what matters is
@@ -484,24 +716,21 @@ describe("cross-process seat gate", () => {
     // trigger's cooldown was recorded at fire time and is not refunded,
     // so cadence — no time cooldown, the counter is the cadence — is the
     // retry path a real session would take.
-    const sibling = spawnChild(root, eventsFile, {
-      sid: "ses-retry-sibling",
-      holdMs: 100,
-      timeoutMs: REQUEST_TIMEOUT_MS,
-      retries: 20,
-      retryGapMs: 300,
-      deadlineMs: 12_000,
-    });
-    const results = await allSettledOrTimeout([sibling], 16_000);
+    const results = await allSettledOrTimeout(
+      [sibling],
+      SIBLING_RUNNER_BUDGET_MS,
+    );
     // Both children in one dump: the crasher's exit and the sibling's claim
     // timeline are the two halves of the story a timing failure here tells.
     const crashEvents = readEvents(eventsFile);
     dumpSeatGateDiagnostics(
-      [crasher, sibling],
+      children,
       [crashResult, results[0]],
       crashEvents,
       peakConcurrency(crashEvents),
+      readiness,
     );
+    expect(readiness.every((r) => r.ready)).toBe(true);
     const summary = childSummary(
       results[0] as { code: number | null; out: string },
     );
