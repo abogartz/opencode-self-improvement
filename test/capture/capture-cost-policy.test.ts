@@ -190,13 +190,15 @@ describe("capture cost policy", () => {
     // auto_capture_skipped (reason no-signal) and returns before any model
     // call, so the evidence line IS the "nothing durable" state — the wait
     // gates on it instead of guessing a window.
-    await waitFor(() =>
-      evidence().some(
-        (l) =>
-          l.session === "ses-sig" &&
-          l.ev === "auto_capture_skipped" &&
-          l.reason === "no-signal",
-      ),
+    await waitFor(
+      () =>
+        evidence().some(
+          (l) =>
+            l.session === "ses-sig" &&
+            l.ev === "auto_capture_skipped" &&
+            l.reason === "no-signal",
+        ),
+      { message: "auto_capture_skipped(no-signal) for ses-sig" },
     );
     expect(loaded.capture.generate.calls.length).toBe(0);
     await loaded.cleanup();
@@ -507,10 +509,14 @@ describe("capture cost policy", () => {
     // pass is fully done. The next turnEnd must not meet an in-flight pass —
     // an in-flight pass suppresses the next receipt, and a fixed sleep only
     // guessed that window.
-    await waitFor(() =>
-      evidence().some(
-        (l) => l.session === sid && l.ev === "auto_capture_finish",
-      ),
+    await waitFor(
+      () =>
+        evidence().some(
+          (l) => l.session === sid && l.ev === "auto_capture_finish",
+        ),
+      {
+        message: `parked capture pass terminal (auto_capture_finish) for ${sid}`,
+      },
     );
 
     // Nothing new happens between the two turn ends: the next pass must still
