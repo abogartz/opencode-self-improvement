@@ -88,16 +88,22 @@ const engineVersion = arg(
   pkgJson.version,
 );
 
-// Polls the registry until packageName@version resolves with HTTP 200 — the
-// same resolvability the receivers' `npm install --package-lock-only` needs.
-// Only a 200 confirms publication: 404, 5xx, and network errors are all
-// "not confirmed yet" and keep the loop going. Throws when the anomaly
+// Polls the registry's packument (GET /<packageName>) until the version
+// appears in its versions map. The packument is the document `npm install`
+// actually reads: the installer resolves versions from it and raises
+// ETARGET when the version is absent from its versions map, while the
+// version endpoint's document can become visible at a different time (a
+// stale CDN edge, origin view lag) — so a 200 on the version endpoint
+// proves nothing about installability. Only a packument carrying the
+// version confirms the release landed: every other outcome — non-200
+// status, network error, attempt timeout, unparsable body, absent version —
+// is "not confirmed yet" and keeps the loop going. Throws when the anomaly
 // bound expires first; the caller must treat that as a hard stop.
 export async function waitForPublished(packageName, version, options = {}) {
   const registry = options.registry ?? NPM_REGISTRY;
   const pollMs = options.pollMs ?? READY_POLL_MS;
   const timeoutMs = options.timeoutMs ?? READY_TIMEOUT_MS;
-  const url = `${registry.replace(/\/+$/, "")}/${packageName}/${version}`;
+  const url = `${registry.replace(/\/+$/, "")}/${packageName}`;
   const deadline = Date.now() + timeoutMs;
   let attempt = 0;
   for (;;) {
@@ -113,22 +119,30 @@ export async function waitForPublished(packageName, version, options = {}) {
       });
       status = res.status;
       if (status === 200) {
-        console.log(
-          `engine ${version} is on the npm registry (HTTP 200, attempt ${attempt})`,
-        );
-        return;
+        // A 200 whose packument lacks the version is the staggered-
+        // visibility case, not an error: the installer would ETARGET, so
+        // the loop keeps waiting rather than announcing an unresolvable
+        // version.
+        const packument = await res.json();
+        const versions = packument?.versions;
+        if (versions && versions[version]) {
+          console.log(
+            `engine ${version} is on the npm registry (packument HTTP 200, attempt ${attempt})`,
+          );
+          return;
+        }
       }
     } catch {
-      status = 0; // network error, unreachable registry, or attempt timeout
+      status = 0; // network error, unreachable registry, attempt timeout, or unparsable body
     }
     remaining = deadline - Date.now();
     if (remaining <= 0) {
       throw new Error(
-        `engine ${version} is not on the npm registry after ${attempt} attempt(s) and ${timeoutMs}ms (last status ${status}) — the release publish did not land`,
+        `engine ${version} is not on the npm registry after ${attempt} attempt(s) and ${timeoutMs}ms (last packument status ${status}) — the release publish did not land`,
       );
     }
     console.log(
-      `engine ${version} not on the npm registry yet (HTTP ${status}, attempt ${attempt}); retrying in ${Math.round(Math.min(pollMs, remaining))}ms`,
+      `engine ${version} not on the npm registry yet (packument HTTP ${status}, attempt ${attempt}); retrying in ${Math.round(Math.min(pollMs, remaining))}ms`,
     );
     await new Promise((resolve) =>
       setTimeout(resolve, Math.min(pollMs, remaining)),

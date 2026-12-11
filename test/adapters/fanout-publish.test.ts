@@ -6,6 +6,12 @@
 // exits non-zero without dispatching — a publish-pipeline failure, not a
 // fan-out.
 //
+// "Resolves" means the PACKUMENT — GET /<pkg>, the document `npm install`
+// actually reads — carries the version in its versions map. The version
+// endpoint's document and the packument can become visible at different
+// times, so a 200 on the version endpoint proves nothing; the staggered
+// leg below pins that distinction.
+//
 // The end-to-end legs fake `gh` on PATH, which is POSIX-only on purpose: the
 // publisher spawns `gh` via execFileSync, and Windows refuses to spawn .cmd
 // shims with an argv array (Bun >= 1.4 throws EINVAL, like Node's
@@ -53,22 +59,49 @@ type Registry = {
   server: ReturnType<typeof Bun.serve>;
 };
 
+// One plan entry per request: `status` is the HTTP status, `hasVersion`
+// whether the packument's versions map carries 9.9.9. A bare number keeps
+// meaning {status, hasVersion: status === 200} for the simple legs.
+type PlanEntry = { status: number; hasVersion: boolean } | number;
+
 // One fake registry: serves plan[i] for request i (the last entry repeats),
-// counts every hit. 200 = the version resolves; anything else = it does not.
-function startRegistry(plan: number[]): Registry {
+// counts every hit. The plan describes PACKUMENT hits — the document the
+// installer reads — because that is what the code under test fetches.
+// GET /<pkg> serves the packument: with hasVersion false and status 200 the
+// body is a valid packument WITHOUT the version, the staggered-visibility
+// case. GET /<pkg>/<version> keeps serving the version document for
+// fidelity even though the code under test no longer reads it.
+function startRegistry(plan: PlanEntry[]): Registry {
+  const entries = plan.map((entry) =>
+    typeof entry === "number"
+      ? { status: entry, hasVersion: entry === 200 }
+      : entry,
+  );
   const hits: string[] = [];
   let i = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(_req) {
-      const status = plan[Math.min(i, plan.length - 1)] ?? 404;
+    fetch(req) {
+      const entry = entries[Math.min(i, entries.length - 1)] ?? {
+        status: 404,
+        hasVersion: false,
+      };
       i += 1;
-      hits.push(`HTTP ${status}`);
-      if (status === 200) {
-        return Response.json({ name: PKG.name, version: "9.9.9" });
+      hits.push(`HTTP ${entry.status}`);
+      if (entry.status !== 200) {
+        return new Response(`mock: HTTP ${entry.status}`, {
+          status: entry.status,
+        });
       }
-      return new Response(`mock: HTTP ${status}`, { status });
+      const { pathname } = new URL(req.url);
+      if (pathname === `/${PKG.name}`) {
+        return Response.json({
+          name: PKG.name,
+          versions: entry.hasVersion ? { "9.9.9": { version: "9.9.9" } } : {},
+        });
+      }
+      return Response.json({ name: PKG.name, version: "9.9.9" });
     },
   });
   return { url: `http://127.0.0.1:${server.port}`, hits, server };
@@ -86,7 +119,7 @@ describe("waitForPublished", () => {
   });
 
   test("returns on the first 200 — one registry hit, no polling", async () => {
-    const reg = startRegistry([200]);
+    const reg = startRegistry([{ status: 200, hasVersion: true }]);
     registries.push(reg);
     await mod.waitForPublished?.(PKG.name, "9.9.9", {
       registry: reg.url,
@@ -97,7 +130,11 @@ describe("waitForPublished", () => {
   });
 
   test("keeps polling through 404s and returns once the version lands", async () => {
-    const reg = startRegistry([404, 404, 200]);
+    const reg = startRegistry([
+      { status: 404, hasVersion: false },
+      { status: 404, hasVersion: false },
+      { status: 200, hasVersion: true },
+    ]);
     registries.push(reg);
     await mod.waitForPublished?.(PKG.name, "9.9.9", {
       registry: reg.url,
@@ -108,7 +145,10 @@ describe("waitForPublished", () => {
   });
 
   test("treats a 500 as not-yet-published and keeps waiting", async () => {
-    const reg = startRegistry([500, 200]);
+    const reg = startRegistry([
+      { status: 500, hasVersion: false },
+      { status: 200, hasVersion: true },
+    ]);
     registries.push(reg);
     await mod.waitForPublished?.(PKG.name, "9.9.9", {
       registry: reg.url,
@@ -119,7 +159,7 @@ describe("waitForPublished", () => {
   });
 
   test("throws once the deadline passes while the version is absent", async () => {
-    const reg = startRegistry([404]);
+    const reg = startRegistry([{ status: 404, hasVersion: false }]);
     registries.push(reg);
     await expect(
       mod.waitForPublished?.(PKG.name, "9.9.9", {
@@ -130,6 +170,31 @@ describe("waitForPublished", () => {
     ).rejects.toThrow(/not on the npm registry/);
     // The bound fires only after real polling, not on the first miss.
     expect(reg.hits.length).toBeGreaterThanOrEqual(2);
+  });
+
+  // The fail-before witness. The version endpoint and the packument can
+  // become visible at different times: a 200 on the version endpoint says
+  // nothing about installability, because `npm install` resolves from the
+  // packument and ETARGETs when the version is absent from its versions
+  // map. A gate that stops at a status code completes here and re-creates
+  // the receiver race; the gate must keep polling until the packument
+  // itself carries the version.
+  test("a packument that lacks the version keeps waiting even when it answers 200", async () => {
+    const reg = startRegistry([
+      { status: 200, hasVersion: false },
+      { status: 200, hasVersion: false },
+      { status: 200, hasVersion: true },
+    ]);
+    registries.push(reg);
+    await mod.waitForPublished?.(PKG.name, "9.9.9", {
+      registry: reg.url,
+      pollMs: 20,
+      timeoutMs: 3_000,
+    });
+    // Completion happened only after the flip: two not-ready packuments,
+    // then the ready one — and nothing served beyond the plan.
+    expect(reg.hits.length).toBeGreaterThanOrEqual(3);
+    expect(reg.hits).toHaveLength(3);
   });
 
   // Kills the mutant that drops the per-attempt AbortSignal. A registry that
@@ -178,7 +243,7 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
     for (const t of temps) rmSync(t, { recursive: true, force: true });
   });
 
-  function setup(plan: number[]) {
+  function setup(plan: PlanEntry[]) {
     const reg = startRegistry(plan);
     registries.push(reg);
     const dir = mkdtempSync(join(tmpdir(), "osi-fanout-"));
@@ -280,7 +345,7 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
   }
 
   test("a version the registry has never seen: exits non-zero, dispatches nothing", async () => {
-    const { reg, ghLog, binDir } = setup([404]);
+    const { reg, ghLog, binDir } = setup([{ status: 404, hasVersion: false }]);
     const res = await runCli({
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
       FANOUT_NPM_REGISTRY: reg.url,
@@ -295,7 +360,13 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
   });
 
   test("a version that lands mid-wait is dispatched after it lands", async () => {
-    const { reg, ghLog, binDir } = setup([404, 404, 200]);
+    const { reg, ghLog, binDir } = setup([
+      { status: 404, hasVersion: false },
+      { status: 404, hasVersion: false },
+      // The flip: the packument starts carrying the version mid-wait, and
+      // only then may the dispatch go out.
+      { status: 200, hasVersion: true },
+    ]);
     const res = await runCli({
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
       FANOUT_NPM_REGISTRY: reg.url,
@@ -313,7 +384,7 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
   });
 
   test("an already-published version dispatches on the first check", async () => {
-    const { reg, ghLog, binDir } = setup([200]);
+    const { reg, ghLog, binDir } = setup([{ status: 200, hasVersion: true }]);
     const res = await runCli({
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
       FANOUT_NPM_REGISTRY: reg.url,
