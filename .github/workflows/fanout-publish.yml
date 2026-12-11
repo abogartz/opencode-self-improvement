@@ -1,9 +1,10 @@
 name: Fan-out publish
 
 # Publisher for the engine event bus (plan of record, phase 6).
-# SNS/SQS style: this dispatches `ocsi-engine-event` to every adapter repo
-# (ocsi-dsh, ocsi-pi, ocsi-oh-my-pi), then polls each repo's receiver run
-# (fanout-receiver.yml) and self-reports "received" per repo.
+# SNS/SQS style: this confirms the released engine version is on the npm
+# registry, then dispatches `ocsi-engine-event` to every adapter repo
+# (ocsi-dsh, ocsi-pi, ocsi-oh-my-pi). It does not wait on receiver acks:
+# receiver health is the subscriber's concern.
 #
 # Triggers:
 # - Automatic: fires when the Release workflow completes. The gate job
@@ -108,7 +109,7 @@ jobs:
           owner: ${{ github.repository_owner }}
           permission-contents: write
 
-      - name: Dispatch to receivers and poll for acks
+      - name: Confirm the release is on npm, then dispatch to receivers
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           FANOUT_NOTE: ${{ needs.gate.outputs.note }}

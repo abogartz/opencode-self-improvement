@@ -1,0 +1,226 @@
+// The fan-out publisher's dispatch asserts "engine X is published and ready"
+// to every adapter repo. If X is not on the npm registry when the dispatch
+// goes out, the assertion is false and each receiver races a version that
+// does not exist yet. These tests pin the contract: nothing is dispatched
+// until the registry resolves the version, and a version that never lands
+// exits non-zero without dispatching — a publish-pipeline failure, not a
+// fan-out.
+//
+// The end-to-end legs fake `gh` on PATH, which is POSIX-only on purpose: the
+// publisher spawns `gh` via execFileSync, and Windows refuses to spawn .cmd
+// shims with an argv array (Bun >= 1.4 throws EINVAL, like Node's
+// CVE-2024-27980 guard), so no fake gh can execute there. The publisher
+// itself only ever runs on ubuntu-latest; the wait logic gets cross-platform
+// coverage from the unit legs below.
+import { afterAll, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const REPO_ROOT = join(import.meta.dir, "..", "..");
+const SCRIPT = join(REPO_ROOT, "scripts", "fanout-publish.mjs");
+const PKG = JSON.parse(
+  readFileSync(join(REPO_ROOT, "package.json"), "utf8"),
+) as {
+  name: string;
+};
+
+// Loaded through a file URL: the script is a plain .mjs CLI with no type
+// declarations, and the unit legs must also load against an unfixed script
+// (where waitForPublished does not exist yet) instead of failing resolution.
+const mod = (await import(
+  new URL("../../scripts/fanout-publish.mjs", import.meta.url).href
+)) as {
+  waitForPublished?: (
+    name: string,
+    version: string,
+    opts?: { registry?: string; pollMs?: number; timeoutMs?: number },
+  ) => Promise<void>;
+};
+
+type Registry = {
+  url: string;
+  hits: string[];
+  server: ReturnType<typeof Bun.serve>;
+};
+
+// One fake registry: serves plan[i] for request i (the last entry repeats),
+// counts every hit. 200 = the version resolves; anything else = it does not.
+function startRegistry(plan: number[]): Registry {
+  const hits: string[] = [];
+  let i = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(_req) {
+      const status = plan[Math.min(i, plan.length - 1)] ?? 404;
+      i += 1;
+      hits.push(`HTTP ${status}`);
+      if (status === 200) {
+        return Response.json({ name: PKG.name, version: "9.9.9" });
+      }
+      return new Response(`mock: HTTP ${status}`, { status });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}`, hits, server };
+}
+
+describe("waitForPublished", () => {
+  const registries: Registry[] = [];
+  afterAll(() => {
+    for (const r of registries) r.server.stop();
+  });
+
+  test("returns on the first 200 — one registry hit, no polling", async () => {
+    const reg = startRegistry([200]);
+    registries.push(reg);
+    await mod.waitForPublished?.(PKG.name, "9.9.9", {
+      registry: reg.url,
+      pollMs: 50,
+      timeoutMs: 5_000,
+    });
+    expect(reg.hits).toHaveLength(1);
+  });
+
+  test("keeps polling through 404s and returns once the version lands", async () => {
+    const reg = startRegistry([404, 404, 200]);
+    registries.push(reg);
+    await mod.waitForPublished?.(PKG.name, "9.9.9", {
+      registry: reg.url,
+      pollMs: 20,
+      timeoutMs: 5_000,
+    });
+    expect(reg.hits.length).toBeGreaterThanOrEqual(3);
+  });
+
+  test("treats a 500 as not-yet-published and keeps waiting", async () => {
+    const reg = startRegistry([500, 200]);
+    registries.push(reg);
+    await mod.waitForPublished?.(PKG.name, "9.9.9", {
+      registry: reg.url,
+      pollMs: 20,
+      timeoutMs: 5_000,
+    });
+    expect(reg.hits).toHaveLength(2);
+  });
+
+  test("throws once the deadline passes while the version is absent", async () => {
+    const reg = startRegistry([404]);
+    registries.push(reg);
+    await expect(
+      mod.waitForPublished?.(PKG.name, "9.9.9", {
+        registry: reg.url,
+        pollMs: 20,
+        timeoutMs: 200,
+      }),
+    ).rejects.toThrow(/not on the npm registry/);
+    // The bound fires only after real polling, not on the first miss.
+    expect(reg.hits.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+const NODE = Bun.which("node");
+const IS_WINDOWS = process.platform === "win32";
+
+describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
+  const temps: string[] = [];
+  const registries: Registry[] = [];
+  afterAll(() => {
+    for (const r of registries) r.server.stop();
+    for (const t of temps) rmSync(t, { recursive: true, force: true });
+  });
+
+  function setup(plan: number[]) {
+    const reg = startRegistry(plan);
+    registries.push(reg);
+    const dir = mkdtempSync(join(tmpdir(), "osi-fanout-"));
+    temps.push(dir);
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir);
+    const ghLog = join(dir, "gh.log");
+    const ghPath = join(binDir, "gh");
+    writeFileSync(
+      ghPath,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${ghLog}"\nexit 0\n`,
+    );
+    chmodSync(ghPath, 0o755);
+    return { reg, ghLog, binDir };
+  }
+
+  // Bun.spawn, not Bun.spawnSync: the registry server lives in THIS process,
+  // and a synchronous wait would freeze the event loop that has to answer the
+  // CLI's fetches — the CLI and its registry would deadlock each other.
+  async function runCli(env: Record<string, string>) {
+    const proc = Bun.spawn([NODE!, SCRIPT, "--engine-version", "9.9.9"], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [exitCode, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stderr).text(),
+    ]);
+    return { exitCode, stderr };
+  }
+
+  test("a version the registry has never seen: exits non-zero, dispatches nothing", async () => {
+    const { reg, ghLog, binDir } = setup([404]);
+    const res = await runCli({
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      FANOUT_NPM_REGISTRY: reg.url,
+      FANOUT_READY_POLL_MS: "50",
+      FANOUT_READY_TIMEOUT_MS: "1500",
+      GH_LOG: ghLog,
+    });
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/not on the npm registry/);
+    const dispatched = existsSync(ghLog) ? readFileSync(ghLog, "utf8") : "";
+    expect(dispatched.trim()).toBe("");
+  });
+
+  test("a version that lands mid-wait is dispatched after it lands", async () => {
+    const { reg, ghLog, binDir } = setup([404, 404, 200]);
+    const res = await runCli({
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      FANOUT_NPM_REGISTRY: reg.url,
+      FANOUT_READY_POLL_MS: "50",
+      FANOUT_READY_TIMEOUT_MS: "5000",
+      GH_LOG: ghLog,
+    });
+    expect(res.exitCode).toBe(0);
+    const dispatched = readFileSync(ghLog, "utf8");
+    expect(dispatched).toContain("abogartz/ocsi-dsh");
+    expect(dispatched).toContain("abogartz/ocsi-pi");
+    expect(dispatched).toContain("abogartz/ocsi-oh-my-pi");
+    // The wait survived at least one 404 before dispatching.
+    expect(reg.hits.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("an already-published version dispatches on the first check", async () => {
+    const { reg, ghLog, binDir } = setup([200]);
+    const res = await runCli({
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      FANOUT_NPM_REGISTRY: reg.url,
+      FANOUT_READY_POLL_MS: "50",
+      FANOUT_READY_TIMEOUT_MS: "5000",
+      GH_LOG: ghLog,
+    });
+    expect(res.exitCode).toBe(0);
+    const lines = readFileSync(ghLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+    expect(lines).toHaveLength(3);
+    // First check wins: no extra polling once the version resolves.
+    expect(reg.hits).toHaveLength(1);
+  });
+});
