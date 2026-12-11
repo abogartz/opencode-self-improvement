@@ -103,8 +103,14 @@ export async function waitForPublished(packageName, version, options = {}) {
   for (;;) {
     attempt += 1;
     let status = 0;
+    // The per-attempt timeout makes the bound strict: a hung connection
+    // cannot carry one attempt past the deadline (undici's own defaults run
+    // minutes-long, and the loop's math cannot cap what it does not bound).
+    let remaining = deadline - Date.now();
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(Math.max(1, remaining)),
+      });
       status = res.status;
       if (status === 200) {
         console.log(
@@ -113,9 +119,9 @@ export async function waitForPublished(packageName, version, options = {}) {
         return;
       }
     } catch {
-      status = 0; // network error or unreachable registry: not confirmation
+      status = 0; // network error, unreachable registry, or attempt timeout
     }
-    const remaining = deadline - Date.now();
+    remaining = deadline - Date.now();
     if (remaining <= 0) {
       throw new Error(
         `engine ${version} is not on the npm registry after ${attempt} attempt(s) and ${timeoutMs}ms (last status ${status}) — the release publish did not land`,
@@ -124,7 +130,9 @@ export async function waitForPublished(packageName, version, options = {}) {
     console.log(
       `engine ${version} not on the npm registry yet (HTTP ${status}, attempt ${attempt}); retrying in ${Math.round(Math.min(pollMs, remaining))}ms`,
     );
-    await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remaining)));
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(pollMs, remaining)),
+    );
   }
 }
 
