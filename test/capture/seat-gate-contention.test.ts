@@ -323,6 +323,22 @@ describe("release under a real lock", () => {
       throw new Error(`expected an admitted warm pass, got ${warm.outcome}`);
     }
 
+    // State anchor: the claim the release targets must be VISIBLE in the
+    // claim table before the hold/release sequence starts, so the release
+    // demonstrably meets a claim that is there. The 250ms hold and the
+    // product's 500ms release-retry window keep their semantics — the anchor
+    // removes the load-sensitivity, not the margin. The bound is an anomaly
+    // ceiling: a claim that never becomes visible fails loudly by name.
+    const anchorStart = Date.now();
+    while (!readClaims().some((c) => c.claim_id === warm.claimId)) {
+      if (Date.now() - anchorStart > 10_000) {
+        throw new Error(
+          "seat-gate contention: the warm claim never became visible in the claim table (10s)",
+        );
+      }
+      await new Promise((r) => setTimeout(r, 5));
+    }
+
     // The sibling transaction that puts pressure on the delete: a write
     // lock held for a quarter second, then released.
     const holder = new DatabaseSync(gateDbPath());

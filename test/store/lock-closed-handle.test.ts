@@ -29,6 +29,7 @@ import {
 import { childHolder } from "../helpers/hold-cross-process.ts";
 import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor, WaitTimeout } from "../helpers/wait-for.ts";
 
 const roots: string[] = [];
 function tmp(): string {
@@ -43,13 +44,15 @@ afterEach(() => {
 
 // Poll with an answer rather than an exception: these tests assert on the
 // premise itself, so a repair that never happened reads as the premise that
-// failed instead of a timeout with no subject.
+// failed instead of a timeout with no subject. Only the timeout is an answer:
+// a predicate that throws still propagates.
 async function watch(cond: () => boolean, ms: number): Promise<boolean> {
-  const until = Date.now() + ms;
-  for (;;) {
-    if (cond()) return true;
-    if (Date.now() > until) return false;
-    await sleep(5);
+  try {
+    await waitFor(cond, { boundMs: ms });
+    return true;
+  } catch (err) {
+    if (err instanceof WaitTimeout) return false;
+    throw err;
   }
 }
 

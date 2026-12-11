@@ -61,6 +61,16 @@ const goSeenFile = ctrlDir ? join(ctrlDir, `go-seen-${sid}`) : "";
 // 20000 ms) and killed, after ready (15000 ms) and with margin.
 const GO_WAIT_CAP_MS = 45_000;
 
+// The claim-release anomaly bound for the pre-cleanup settle: the pass's
+// epilogue releases the seat claim within the product's 500 ms release-retry
+// budget plus its terminal-receipt write, and the poller's next 25 ms sample
+// is the observable proof it landed. The bound is generous over that window
+// and an anomaly detector, never a failure: on expiry the child names it and
+// proceeds to cleanup — a stranded claim expires on its own TTL, the same
+// recovery a crash gets. It also stays below the runner's kill-and-report
+// budget so an anomalous child still exits with its summary inside it.
+const CLAIM_GONE_BOUND_MS = 2_000;
+
 let modelCalls = 0;
 let passDone = false;
 let passStarted = false;
@@ -336,7 +346,24 @@ if (!released) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
-await new Promise((resolve) => setTimeout(resolve, 150));
+// The settle is condition-driven, not a timer: by the time the loop above
+// exits the pass's epilogue is still landing — the runtime releases the seat
+// claim and writes its terminal receipt after passDone flips — and cleanup's
+// abort/drain must not race it. The poller's claimGoneTs is the observable
+// proof the release reached the database. When no claim was ever observed
+// (a child the runner never released, or a poller that skipped every
+// sample) there is no epilogue to wait for and the settle is a no-op.
+if (claimFirstSeenTs !== null) {
+  const goneBound = Date.now() + CLAIM_GONE_BOUND_MS;
+  while (claimGoneTs === null && Date.now() < goneBound) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  if (claimGoneTs === null) {
+    console.warn(
+      `[seat-gate-child] anomaly: the seat claim was not observed released within ${CLAIM_GONE_BOUND_MS}ms of the pass completing (pid=${process.pid}, sid=${sid}) — proceeding to cleanup; the claim will expire on its own TTL`,
+    );
+  }
+}
 await capture.cleanup?.();
 
 // Stop the poller and let its last in-flight sample land before the summary.

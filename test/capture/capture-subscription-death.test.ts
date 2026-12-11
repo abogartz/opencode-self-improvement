@@ -24,6 +24,7 @@ import { droppedEvidenceWrites } from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 // --- subscribe monkey-patch: armed iterators can throw -----------------------
 type ArmedSub = { pendingThrow: Error | undefined };
@@ -113,14 +114,6 @@ beforeEach(() => {
 afterEach(() => {
   console.warn = realWarn;
 });
-
-async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
-}
 
 function captureWarns(): string[] {
   return warns.filter((w) => w.includes(WARN_NAME));

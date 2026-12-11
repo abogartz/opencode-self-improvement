@@ -10,14 +10,7 @@ import {
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
-
-async function waitFor(check: () => boolean) {
-  const deadline = Date.now() + 4000;
-  while (!check()) {
-    if (Date.now() >= deadline) throw new Error("capture checkpoint timed out");
-    await Bun.sleep(5);
-  }
-}
+import { waitFor } from "../helpers/wait-for.ts";
 
 describe("capture known-row context", () => {
   const fixture = withTempStore({ prefix: "osi-capture-known-" });
@@ -68,7 +61,10 @@ describe("capture known-row context", () => {
       });
       plugin.capture.context.messages = messages;
       plugin.capture.generate.response = "[]";
-      await waitFor(() => plugin!.capture.events.subscribeCalls === 2);
+      await waitFor(() => plugin!.capture.events.subscribeCalls === 2, {
+        boundMs: 4000,
+        message: "capture checkpoint timed out",
+      });
       return { plugin, repo };
     }
     async function fire(sid: string) {
@@ -76,10 +72,12 @@ describe("capture known-row context", () => {
         type: "session.execution.succeeded",
         data: { sessionID: sid },
       });
-      await waitFor(() =>
-        readEvidenceLog().some(
-          (e) => e.ev === "capture_lag" && e.session === sid,
-        ),
+      await waitFor(
+        () =>
+          readEvidenceLog().some(
+            (e) => e.ev === "capture_lag" && e.session === sid,
+          ),
+        { boundMs: 4000, message: "capture checkpoint timed out" },
       );
       return plugin!.capture.generate.calls[0].prompt;
     }
@@ -138,25 +136,31 @@ describe("capture known-row context", () => {
         data: { sessionID: "known-move" },
       });
       try {
-        await waitFor(() =>
-          plugin.capture.context.calls.includes("known-move"),
+        await waitFor(
+          () => plugin.capture.context.calls.includes("known-move"),
+          { boundMs: 4000, message: "capture checkpoint timed out" },
         );
         plugin.capture.events.push({
           type: "session.moved",
           location: { directory: repo },
           data: { sessionID: "known-move", location: { directory: other } },
         });
-        await waitFor(() => sessionScope("known-move")?.path === other);
+        await waitFor(() => sessionScope("known-move")?.path === other, {
+          boundMs: 4000,
+          message: "capture checkpoint timed out",
+        });
       } finally {
         release(messages);
       }
-      await waitFor(() =>
-        readEvidenceLog().some(
-          (e) =>
-            e.ev === "auto_capture_skipped" &&
-            e.reason === "session_moved" &&
-            e.session === "known-move",
-        ),
+      await waitFor(
+        () =>
+          readEvidenceLog().some(
+            (e) =>
+              e.ev === "auto_capture_skipped" &&
+              e.reason === "session_moved" &&
+              e.session === "known-move",
+          ),
+        { boundMs: 4000, message: "capture checkpoint timed out" },
       );
       expect(plugin.capture.generate.calls).toHaveLength(0);
     });

@@ -33,6 +33,7 @@ import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 const README_TEXT =
   "Reorder is inclusive: needsReorder returns true when available stock is at or below reorderPoint, not only strictly below.";
@@ -44,14 +45,6 @@ function git(dir: string, ...args: string[]): void {
   });
   if (p.exitCode !== 0)
     throw new Error(`git ${args.join(" ")}: ${p.stderr?.toString()}`);
-}
-
-async function waitFor(fn: () => boolean, ms = 4000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!fn()) {
-    if (Date.now() > deadline) throw new Error("capture did not finish");
-    await new Promise((r) => setTimeout(r, 20));
-  }
 }
 
 const fixture = withTempStore({ prefix: "osi-capture-avail-" });
@@ -130,10 +123,16 @@ describe("capture availability refusal", () => {
     });
     // The terminal receipt follows every candidate's write or refusal. An early
     // receipt only proves the pass started and can precede all stored rows.
-    await waitFor(() =>
-      readEvidenceLog().some(
-        (l) => l.ev === "capture_lag" && String(l.session) === sid,
-      ),
+    await waitFor(
+      () =>
+        readEvidenceLog().some(
+          (l) => l.ev === "capture_lag" && String(l.session) === sid,
+        ),
+      {
+        boundMs: 4000,
+        pollMs: 20,
+        message: "capture did not finish",
+      },
     );
     return sid;
   }
@@ -535,10 +534,22 @@ describe("capture availability refusal", () => {
       type: "session.execution.succeeded",
       data: { sessionID: "ses-cost" },
     });
-    await waitFor(() =>
-      readEvidenceLog().some((l) => String(l.session) === "ses-cost"),
+    // The pass terminal: capture_lag follows every candidate's write or
+    // refusal — the same terminal the capture() helper above waits on — so
+    // the model call, the two restatement refusals, and the kept row below
+    // are all gated on evidence. Polling the restatement count alone would
+    // not gate the kept row: its write lands after the second refusal line.
+    await waitFor(
+      () =>
+        readEvidenceLog().some(
+          (l) => l.ev === "capture_lag" && String(l.session) === "ses-cost",
+        ),
+      {
+        boundMs: 4000,
+        pollMs: 20,
+        message: "capture did not finish",
+      },
     );
-    await new Promise((r) => setTimeout(r, 300));
     // One call, whatever the verdict — the same call a no-check pass would make.
     expect(plugin.capture.generate.calls.length).toBe(1);
     // Two of three refused as restatements; only the tree-silent fact is kept.

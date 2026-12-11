@@ -28,6 +28,7 @@ import { renderMemoryReport } from "../../src/status/report.ts";
 import { loadPlugin } from "../harness.ts";
 import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 let liveRoot: string;
@@ -235,14 +236,6 @@ describe("report rendering", () => {
 });
 
 describe("capture bills its own call end-to-end", () => {
-  async function waitFor(cond: () => boolean, ms = 3000): Promise<void> {
-    const t0 = Date.now();
-    while (!cond()) {
-      if (Date.now() - t0 > ms) throw new Error("waitFor timed out");
-      await sleep(5);
-    }
-  }
-
   test("a reply that lands after the turn is still attributed to its session", async () => {
     const loaded = await loadPlugin(liveRoot, {
       autoCapture: true,
@@ -273,14 +266,18 @@ describe("capture bills its own call end-to-end", () => {
       type: "session.execution.succeeded",
       data: { sessionID: "ses-late" },
     });
-    await waitFor(() => loaded.capture.generate.calls.length === 1);
+    await waitFor(() => loaded.capture.generate.calls.length === 1, {
+      boundMs: 3000,
+    });
     // The call is in flight: nothing has been billed yet, and that is honest —
     // the receipt is written by the plugin when the reply lands, so a consumer
     // that stops early sees no line rather than a wrong one.
     expect(evidence().some((f) => f.ev === "capture_cost")).toBe(false);
 
     release();
-    await waitFor(() => evidence().some((f) => f.ev === "capture_cost"));
+    await waitFor(() => evidence().some((f) => f.ev === "capture_cost"), {
+      boundMs: 3000,
+    });
     const row = evidence().find((f) => f.ev === "capture_cost");
     expect(row?.session).toBe("ses-late");
     expect(Number(row?.prompt_chars)).toBeGreaterThan(500);
@@ -310,7 +307,9 @@ describe("capture bills its own call end-to-end", () => {
       type: "session.execution.succeeded",
       data: { sessionID: "ses-throw" },
     });
-    await waitFor(() => loaded.capture.generate.calls.length === 1);
+    await waitFor(() => loaded.capture.generate.calls.length === 1, {
+      boundMs: 3000,
+    });
     await sleep(120);
     expect(evidence().some((f) => f.ev === "capture_cost")).toBe(false);
     await loaded.cleanup();
@@ -336,7 +335,9 @@ describe("capture bills its own call end-to-end", () => {
       type: "session.execution.succeeded",
       data: { sessionID: "ses-disposed" },
     });
-    await waitFor(() => loaded.capture.generate.calls.length === 1);
+    await waitFor(() => loaded.capture.generate.calls.length === 1, {
+      boundMs: 3000,
+    });
     await loaded.cleanup();
     release();
     await sleep(150);

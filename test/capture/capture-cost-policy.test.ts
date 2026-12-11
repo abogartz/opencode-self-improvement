@@ -13,8 +13,9 @@ import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin } from "../harness.ts";
-import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
+import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 let liveRoot: string;
@@ -37,26 +38,6 @@ afterEach(() => {
   delete process.env.OPENCODE_COMMANDS_DIR;
   removeStore(root);
 });
-
-/**
- * Wait for a positive effect, with a budget the shared loop can actually meet.
- *
- * `bun test --parallel` runs every suite file in ONE process, so a capture
- * pipeline that lands in tens of ms idle can stretch 4-8x under a loaded
- * hosted runner (measured there: a 640 ms test at 5083 ms; a 150 ms
- * fixed-sleep control at 0 rows). The 2000 ms this file used to guess was a
- * harness constant racing that loop — the production capture path has no such
- * deadline. 10 s still fails, loudly and with a real message, when the effect
- * never arrives; bun's own per-test guard is raised to match (package.json
- * `test` script).
- */
-async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
-}
 
 async function loadCapturePlugin(options: Record<string, unknown>) {
   return loadPlugin(liveRoot, options);
@@ -205,9 +186,26 @@ describe("capture cost policy", () => {
       },
     ];
     loaded.capture.events.push(turnEnd("ses-sig"));
-    await Bun.sleep(300);
-    expect(loaded.capture.generate.calls.length).toBe(0);
+    // The gate's own skip evidence: a failed verdict records
+    // auto_capture_skipped (reason no-signal) and returns before any model
+    // call, so the evidence line IS the "nothing durable" state — the wait
+    // gates on it instead of guessing a window.
+    await waitFor(
+      () =>
+        evidence().some(
+          (l) =>
+            l.session === "ses-sig" &&
+            l.ev === "auto_capture_skipped" &&
+            l.reason === "no-signal",
+        ),
+      { message: "auto_capture_skipped(no-signal) for ses-sig" },
+    );
     await loaded.cleanup();
+    // Counted after cleanup, not before: cleanup drains the in-flight pass,
+    // and a model call landing between the skip receipt and the drain only
+    // shows up in the call log once cleanup has returned. The receipt wait
+    // above gates the early phase; this count gates the whole pass.
+    expect(loaded.capture.generate.calls.length).toBe(0);
   });
 
   test("the signal gate captures a turn that edited a file", async () => {
@@ -510,7 +508,20 @@ describe("capture cost policy", () => {
       { title: "edit", output: longText("beta edit"), metadata: {} },
     );
     release();
-    await sleep(200);
+    // The parked pass's terminal evidence: auto_capture_finish lands in the
+    // pass's finally AFTER the seat claim is released, so seeing it means the
+    // pass is fully done. The next turnEnd must not meet an in-flight pass —
+    // an in-flight pass suppresses the next receipt, and a fixed sleep only
+    // guessed that window.
+    await waitFor(
+      () =>
+        evidence().some(
+          (l) => l.session === sid && l.ev === "auto_capture_finish",
+        ),
+      {
+        message: `parked capture pass terminal (auto_capture_finish) for ${sid}`,
+      },
+    );
 
     // Nothing new happens between the two turn ends: the next pass must still
     // owe the turn-2 edit, because nothing mined it.

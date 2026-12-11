@@ -38,6 +38,7 @@ import {
   resetTurnCadenceState,
 } from "../../src/runtime/capture.ts";
 import { removeStore, removeWhileBusy } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 const TRANSCRIPT = [
   {
@@ -237,14 +238,6 @@ function readClaims(): Array<{
   }
 }
 
-async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
-
 function deferredPark(): { promise: Promise<void>; release: () => void } {
   let release!: () => void;
   const promise = new Promise<void>((r) => (release = r));
@@ -344,7 +337,7 @@ describe("legitimate hold", () => {
         evidenceOf("auto_capture_deferred").some(
           (f) => String(f.session) === "ses-sibling",
         ),
-      500,
+      { boundMs: 500 },
     );
     const deferred = evidenceOf("auto_capture_deferred").find(
       (f) => String(f.session) === "ses-sibling",
@@ -405,7 +398,9 @@ describe("deferred-pass window", () => {
     const holder = fire(capture, "ses-holder");
     // The request timeout is 600 ms, so the holder's admission wait is up
     // to 300 ms before it is admitted (the seat is free at that point).
-    await waitFor(() => seat.starts.some((s) => s.sid === "ses-holder"), 5_000);
+    await waitFor(() => seat.starts.some((s) => s.sid === "ses-holder"), {
+      boundMs: 5_000,
+    });
     const deferFire = fire(capture, "ses-window");
     if (deferFire) await deferFire;
     expect(captureCursor("ses-window").msgs).toBe(2);
