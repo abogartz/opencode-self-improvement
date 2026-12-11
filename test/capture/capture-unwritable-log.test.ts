@@ -26,6 +26,7 @@ import { dateStr } from "../../src/core/time.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 let plugin: LoadedPlugin | undefined;
@@ -50,14 +51,6 @@ afterEach(async () => {
   delete process.env.OPENCODE_COMMANDS_DIR;
   removeStore(root);
 });
-
-async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
-}
 
 /** True when the condition holds before the budget runs out, without throwing. */
 async function settles(
@@ -100,7 +93,7 @@ function turnEnd(sessionID: string): unknown {
 /** The day file, once the plugin's own first line has created it. */
 async function dayFile(): Promise<string> {
   const file = join(evidenceDir(), `${dateStr()}.logfmt`);
-  await waitFor(() => existsSync(file), 3000);
+  await waitFor(() => existsSync(file), { boundMs: 3000 });
   return file;
 }
 

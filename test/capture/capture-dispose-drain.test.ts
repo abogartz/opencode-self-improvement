@@ -22,6 +22,7 @@ import { safeErrorMessage } from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 let plugin: LoadedPlugin | undefined;
@@ -46,33 +47,6 @@ afterEach(async () => {
   delete process.env.OPENCODE_COMMANDS_DIR;
   removeStore(root);
 });
-
-async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
-}
-
-/**
- * The same, for a condition that needs an async read. Positive assertions
- * must WAIT for the effect, never guess a fixed sleep: under --parallel every
- * suite file shares one event loop, so a gate-plus-write chain that lands in
- * single-digit ms idle can stretch past 150 ms on a loaded runner. A 400 ms
- * loop-hog inside a 150 ms sleep reproduced the hosted-Windows `0 rows`
- * failure of the promotion control exactly.
- */
-async function waitForAsync(
-  cond: () => Promise<boolean>,
-  timeoutMs = 10_000,
-): Promise<void> {
-  const start = Date.now();
-  while (!(await cond())) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
-}
 
 /** A generate call the test holds open, then releases after disposal. */
 function parked(): { promise: Promise<void>; release: () => void } {
@@ -226,7 +200,7 @@ test("control: the same pass with no disposal does promote (so the check is what
     messages: thickMessages(),
   });
   await waitFor(() => loaded.capture.generate.calls.length === 1);
-  await waitForAsync(async () => (await capturedRows()).length === 1);
+  await waitFor(async () => (await capturedRows()).length === 1);
 
   const rows = await capturedRows();
   expect(rows.length).toBe(1);
@@ -371,7 +345,7 @@ test("control: a compaction failure with no disposal still reports hook_error", 
     messages: thickMessages(),
   });
   await waitFor(() => loaded.capture.generate.calls.length === 1);
-  await waitForAsync(async () =>
+  await waitFor(async () =>
     ownEvidenceLog().some((l) => l.ev === "hook_error"),
   );
 

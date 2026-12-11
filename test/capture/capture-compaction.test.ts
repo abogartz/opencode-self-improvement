@@ -36,6 +36,7 @@ import { isActive } from "../../src/store/model/predicates.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 let liveRoot: string;
@@ -67,26 +68,6 @@ function seed(type: string, scope: string, content: string): void {
     file,
     formatLine({ ts: new Date().toISOString(), type, scope, content }) + "\n",
   );
-}
-
-/**
- * Wait for a positive effect, with a budget the shared loop can actually meet.
- *
- * `bun test --parallel` runs every suite file in ONE process, so a capture
- * pipeline that lands in tens of ms idle can stretch 4-8x under a loaded
- * hosted runner (measured there: a 640 ms test at 5083 ms; a 150 ms
- * fixed-sleep control at 0 rows). The 2000 ms this file used to guess was a
- * harness constant racing that loop — the production capture path has no such
- * deadline. 10 s still fails, loudly and with a real message, when the effect
- * never arrives; bun's own per-test guard is raised to match (package.json
- * `test` script).
- */
-async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
 }
 
 // Replay the V2 session.compaction hook event (SessionCompaction shape:

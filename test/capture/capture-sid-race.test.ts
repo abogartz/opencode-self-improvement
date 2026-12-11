@@ -32,8 +32,9 @@ import {
 } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns } from "../../src/index.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
-import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
+import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 let liveRoot: string;
@@ -67,14 +68,6 @@ afterEach(() => {
   delete process.env.OPENCODE_COMMANDS_DIR;
   removeStore(root);
 });
-
-async function waitFor(cond: () => boolean, timeoutMs = 4000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
-}
 
 function rows(): Fields[] {
   const file = join(memoryRoot(), `${dateStr()}.logfmt`);
@@ -150,17 +143,21 @@ describe("capture repo stamp follows the captured session", () => {
     ]);
 
     await driveCompaction(loaded, "ses-capture", thickMessages());
-    await waitFor(() => loaded.capture.generate.calls.length === 1); // parked INSIDE the await
+    await waitFor(() => loaded.capture.generate.calls.length === 1, {
+      boundMs: 4000,
+    }); // parked INSIDE the await
     // The capture is mid-model-call. Another session of another workspace now
     // does anything that moves the global current (a tool call, an idle fire).
     setCurrent({ sessionID: "ses-other" });
     release();
 
     // Wait for the capture to FINISH (either verdict), then judge what it left.
-    await waitFor(() =>
-      evidence().some((e) =>
-        String(e.ev ?? "").startsWith("auto_capture_compaction_"),
-      ),
+    await waitFor(
+      () =>
+        evidence().some((e) =>
+          String(e.ev ?? "").startsWith("auto_capture_compaction_"),
+        ),
+      { boundMs: 4000 },
     );
     const captured = rows().find((r) =>
       String(r.content ?? "").includes("staging API rate limit"),
@@ -204,10 +201,12 @@ describe("capture repo stamp follows the captured session", () => {
     // Wait on the verdict record, not the row: the row lands a beat BEFORE the
     // outcome evidence line is appended, and reading evidence in that window is
     // a test-induced race, not a plugin bug.
-    await waitFor(() =>
-      evidence().some((e) =>
-        String(e.ev ?? "").startsWith("auto_capture_compaction_"),
-      ),
+    await waitFor(
+      () =>
+        evidence().some((e) =>
+          String(e.ev ?? "").startsWith("auto_capture_compaction_"),
+        ),
+      { boundMs: 4000 },
     );
     expect(
       rows().find((r) =>
@@ -272,7 +271,9 @@ describe("capture repo stamp follows the captured session", () => {
       autoCapture: true,
       captureModel: "fake/model",
     });
-    await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+    await waitFor(() => loaded.capture.events.subscribeCalls === 2, {
+      boundMs: 4000,
+    });
     loaded.capture.context.messages = thickMessages();
     let release!: () => void;
     loaded.capture.generate.park = new Promise<void>((r) => {
@@ -285,24 +286,31 @@ describe("capture repo stamp follows the captured session", () => {
       type: "session.execution.succeeded",
       data: { sessionID: "ses-move" },
     });
-    await waitFor(() => loaded.capture.generate.calls.length === 1); // parked INSIDE the await
+    await waitFor(() => loaded.capture.generate.calls.length === 1, {
+      boundMs: 4000,
+    }); // parked INSIDE the await
     // The host's own identity listener re-binds the session mid-capture.
     loaded.capture.events.push({
       type: "session.moved",
       location: { directory: liveRoot },
       data: { sessionID: "ses-move", location: { directory: otherRoot } },
     });
-    await waitFor(() => sessionScope("ses-move")?.path === otherRoot);
+    await waitFor(() => sessionScope("ses-move")?.path === otherRoot, {
+      boundMs: 4000,
+    });
     const b = sessionScope("ses-move");
     expect(a?.key).toBeDefined();
     expect(b?.key).toBeDefined();
     expect(a?.key).not.toBe(b?.key); // the move really changed the scope
     release();
 
-    await waitFor(() =>
-      evidence().some(
-        (e) => e.ev === "auto_capture_refused" && e.reason === "capture_threw",
-      ),
+    await waitFor(
+      () =>
+        evidence().some(
+          (e) =>
+            e.ev === "auto_capture_refused" && e.reason === "capture_threw",
+        ),
+      { boundMs: 4000 },
     );
     const refused = evidence().find(
       (e) => e.ev === "auto_capture_refused" && e.reason === "capture_threw",
