@@ -150,9 +150,22 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
     // The fake logs to $GH_LOG at runtime, not to a path baked in at setup:
     // the probes and the leg each point GH_LOG at their own log file, and
     // the never-seen leg's "nothing was dispatched" assertion stays honest.
+    //
+    // It drains stdin before exiting because the CLI writes the dispatch
+    // body to the fake's stdin (--input -): a fake that exits without
+    // reading can lose the race against node's write under CI load (measured
+    // on ubuntu-latest: spawnSync gh EPIPE on one dispatch of three while
+    // the others succeeded). The real gh always reads the body, so the fake
+    // must too.
     writeFileSync(
       ghPath,
-      '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$GH_LOG"\nexit 0\n',
+      [
+        "#!/bin/sh",
+        "cat > /dev/null 2>/dev/null",
+        'printf \'%s\\n\' "$*" >> "$GH_LOG"',
+        "exit 0",
+        "",
+      ].join("\n"),
     );
     chmodSync(ghPath, 0o755);
     // Probe the fake gh by exec'ing it directly. If this runner cannot
@@ -162,6 +175,9 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
     const probeLog = join(dir, "probe.log");
     const probe = Bun.spawnSync([ghPath], {
       env: { GH_LOG: probeLog },
+      // stdin ignore, not inherit: the fake drains its stdin, and an
+      // inherited TTY would block the drain forever.
+      stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -182,6 +198,7 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
         PATH: `${binDir}:${process.env.PATH ?? ""}`,
         GH_LOG: resolveLog,
       },
+      stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -203,6 +220,7 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
     const proc = Bun.spawn([NODE!, SCRIPT, "--engine-version", "9.9.9"], {
       cwd: REPO_ROOT,
       env: { ...process.env, ...env },
+      stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
     });
