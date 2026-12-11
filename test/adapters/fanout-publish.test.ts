@@ -22,6 +22,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -75,8 +76,13 @@ function startRegistry(plan: number[]): Registry {
 
 describe("waitForPublished", () => {
   const registries: Registry[] = [];
+  const stalled: { server: Server; sockets: Set<Socket> }[] = [];
   afterAll(() => {
     for (const r of registries) r.server.stop();
+    for (const s of stalled) {
+      for (const sock of s.sockets) sock.destroy();
+      s.server.close();
+    }
   });
 
   test("returns on the first 200 — one registry hit, no polling", async () => {
@@ -124,6 +130,40 @@ describe("waitForPublished", () => {
     ).rejects.toThrow(/not on the npm registry/);
     // The bound fires only after real polling, not on the first miss.
     expect(reg.hits.length).toBeGreaterThanOrEqual(2);
+  });
+
+  // Kills the mutant that drops the per-attempt AbortSignal. A registry that
+  // accepts the connection and never responds is the one case the loop's own
+  // deadline math cannot bound: without the signal the fetch hangs on
+  // undici's minutes-long defaults, so the mutant would keep this suite green.
+  // With the signal the attempt aborts at the deadline and the loop throws
+  // within bound + epsilon.
+  test("a registry that accepts but never responds still hits the bound", async () => {
+    const sockets = new Set<Socket>();
+    const server = createServer((sock) => {
+      sockets.add(sock);
+      sock.on("close", () => sockets.delete(sock));
+      // Deliberately never respond: the connection stays open, so the fetch
+      // is waiting on response headers, not on a refused connection.
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    stalled.push({ server, sockets });
+
+    const startedAt = Date.now();
+    await expect(
+      mod.waitForPublished?.(PKG.name, "9.9.9", {
+        registry: `http://127.0.0.1:${port}`,
+        pollMs: 20,
+        timeoutMs: 500,
+      }),
+    ).rejects.toThrow(/not on the npm registry/);
+    // Bound + generous epsilon: the signal must abort the stalled fetch at
+    // the deadline, not let it run to undici's defaults.
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
   });
 });
 
