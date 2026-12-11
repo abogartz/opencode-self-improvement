@@ -200,8 +200,12 @@ describe("capture cost policy", () => {
         ),
       { message: "auto_capture_skipped(no-signal) for ses-sig" },
     );
-    expect(loaded.capture.generate.calls.length).toBe(0);
     await loaded.cleanup();
+    // Counted after cleanup, not before: cleanup drains the in-flight pass,
+    // and a model call landing between the skip receipt and the drain only
+    // shows up in the call log once cleanup has returned. The receipt wait
+    // above gates the early phase; this count gates the whole pass.
+    expect(loaded.capture.generate.calls.length).toBe(0);
   });
 
   test("the signal gate captures a turn that edited a file", async () => {
