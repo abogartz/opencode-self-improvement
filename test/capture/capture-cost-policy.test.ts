@@ -205,7 +205,18 @@ describe("capture cost policy", () => {
       },
     ];
     loaded.capture.events.push(turnEnd("ses-sig"));
-    await Bun.sleep(300);
+    // The gate's own skip evidence: a failed verdict records
+    // auto_capture_skipped (reason no-signal) and returns before any model
+    // call, so the evidence line IS the "nothing durable" state — the wait
+    // gates on it instead of guessing a window.
+    await waitFor(() =>
+      evidence().some(
+        (l) =>
+          l.session === "ses-sig" &&
+          l.ev === "auto_capture_skipped" &&
+          l.reason === "no-signal",
+      ),
+    );
     expect(loaded.capture.generate.calls.length).toBe(0);
     await loaded.cleanup();
   });
@@ -510,7 +521,16 @@ describe("capture cost policy", () => {
       { title: "edit", output: longText("beta edit"), metadata: {} },
     );
     release();
-    await sleep(200);
+    // The parked pass's terminal evidence: auto_capture_finish lands in the
+    // pass's finally AFTER the seat claim is released, so seeing it means the
+    // pass is fully done. The next turnEnd must not meet an in-flight pass —
+    // an in-flight pass suppresses the next receipt, and a fixed sleep only
+    // guessed that window.
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.session === sid && l.ev === "auto_capture_finish",
+      ),
+    );
 
     // Nothing new happens between the two turn ends: the next pass must still
     // owe the turn-2 edit, because nothing mined it.

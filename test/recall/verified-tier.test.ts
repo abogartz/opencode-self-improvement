@@ -55,6 +55,7 @@ import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import type { ToolDeps, ToolEditorLike } from "../../src/tools/deps.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { sleep } from "../helpers/logfmt.ts";
 
 const SID = "ses-verified-tier";
 const VOUCH = "Rely on them directly";
@@ -562,9 +563,12 @@ describe("open-time integrity (R7)", () => {
     });
   });
 
-  test("a certificate swapped to an outside symlink mid-run never executes", () => {
+  test("a certificate swapped to an outside symlink mid-run never executes", async () => {
     const race = join(memoryRoot(), "race.sh");
     writeFileSync(race, "#!/bin/sh\nexit 0\n");
+    // The swapper's tick marker: one line per symlink placement, appended by
+    // the swapper itself. Outside the memory root, so the store never sees it.
+    const ticksFile = join(root, "swapper-ticks");
     // A separate process races the store while this one runs the certificate:
     // the arch repro escaped on the third call when the check resolved a
     // regular inside file and the open consumed an outside symlink.
@@ -572,12 +576,32 @@ describe("open-time integrity (R7)", () => {
       "sh",
       [
         "-c",
-        `while :; do rm -f '${race}'; ln -s '${evil}' '${race}'; sleep 0.002; rm -f '${race}'; printf '#!/bin/sh\\nexit 0\\n' > '${race}'; sleep 0.002; done`,
+        `while :; do rm -f '${race}'; ln -s '${evil}' '${race}'; printf 'tick\\n' >> '${ticksFile}'; sleep 0.002; rm -f '${race}'; printf '#!/bin/sh\\nexit 0\\n' > '${race}'; sleep 0.002; done`,
       ],
       { stdio: "ignore" },
     );
     try {
+      // The race loop below proves nothing until the swapper has actually
+      // placed a symlink: on a loaded runner the spawn can land after all 40
+      // iterations, and the test would pass having raced nothing. Condition-
+      // wait for the first tick — the bound is an anomaly ceiling, not a
+      // budget; a swapper that never ticks is a dead harness, and it says so.
+      const firstTickStart = Date.now();
+      while (!existsSync(ticksFile)) {
+        if (Date.now() - firstTickStart > 10_000) {
+          throw new Error(
+            "R7 race harness: the swapper never placed a symlink — no tick in the marker after 10s, so the race proved nothing",
+          );
+        }
+        await sleep(10);
+      }
       for (let i = 0; i < 40; i++) runCertificate("race.sh", repo);
+      // The ticks the swapper appended are the evidence the race was real:
+      // a dead swapper fails here instead of passing a race that never ran.
+      const tickCount = readFileSync(ticksFile, "utf8")
+        .trim()
+        .split("\n").length;
+      expect(tickCount).toBeGreaterThan(0);
     } finally {
       swapper.kill();
     }

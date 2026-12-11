@@ -535,10 +535,16 @@ describe("capture availability refusal", () => {
       type: "session.execution.succeeded",
       data: { sessionID: "ses-cost" },
     });
+    // The pass terminal: capture_lag follows every candidate's write or
+    // refusal — the same terminal the capture() helper above waits on — so
+    // the model call, the two restatement refusals, and the kept row below
+    // are all gated on evidence. Polling the restatement count alone would
+    // not gate the kept row: its write lands after the second refusal line.
     await waitFor(() =>
-      readEvidenceLog().some((l) => String(l.session) === "ses-cost"),
+      readEvidenceLog().some(
+        (l) => l.ev === "capture_lag" && String(l.session) === "ses-cost",
+      ),
     );
-    await new Promise((r) => setTimeout(r, 300));
     // One call, whatever the verdict — the same call a no-check pass would make.
     expect(plugin.capture.generate.calls.length).toBe(1);
     // Two of three refused as restatements; only the tree-silent fact is kept.
