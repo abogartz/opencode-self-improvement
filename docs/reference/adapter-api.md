@@ -151,7 +151,7 @@ identity, context, capture, usage and disposal obligations.
 
 - `memoryDirectory()` resolves the configured store using the engine's existing
   permissions policy. Adapter-specific settings can live beneath this directory.
-- `readMemoryCommand(name)` returns the shipped `repo-init` or `memory-report`
+- `readMemoryCommand(name)` returns the shipped `repo-init`, `memory-report`, or `review-memories`
   command text. Adapters choose where/how to register it without reaching into
   the engine's package files.
 - `verifyCaptureLifetime(lifetime)` checks a host's lifetime declaration against

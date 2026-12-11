@@ -18,7 +18,12 @@ export function commandsDir(): string {
 
 export async function ensureCommand(name: string): Promise<string | null> {
   try {
-    if (name !== "repo-init" && name !== "memory-report") return null;
+    if (
+      name !== "repo-init" &&
+      name !== "memory-report" &&
+      name !== "review-memories"
+    )
+      return null;
     const target = join(commandsDir(), `${name}.md`);
     if (existsSync(target)) return null;
     const text = await readMemoryCommand(name);
