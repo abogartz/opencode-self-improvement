@@ -147,9 +147,12 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
     mkdirSync(binDir);
     const ghLog = join(dir, "gh.log");
     const ghPath = join(binDir, "gh");
+    // The fake logs to $GH_LOG at runtime, not to a path baked in at setup:
+    // the probes and the leg each point GH_LOG at their own log file, and
+    // the never-seen leg's "nothing was dispatched" assertion stays honest.
     writeFileSync(
       ghPath,
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${ghLog}"\nexit 0\n`,
+      '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$GH_LOG"\nexit 0\n',
     );
     chmodSync(ghPath, 0o755);
     // Probe the fake gh by exec'ing it directly. If this runner cannot
@@ -165,6 +168,28 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
     if (probe.exitCode !== 0) {
       throw new Error(
         `fake gh at ${ghPath} will not execute (exit ${probe.exitCode}): ${probe.stderr.toString()}`,
+      );
+    }
+    // Probe 2: does PATH resolution land on the fake and not the runner's
+    // real gh? The fake logs its argv; the real gh --version prints a banner
+    // and logs nothing. An empty log means execvp("gh") skipped the fake —
+    // which is exactly how a dispatch leg fails anonymously on a runner that
+    // ships a real gh.
+    const resolveLog = join(dir, "resolve.log");
+    const resolved = Bun.spawnSync(["gh", "--version"], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        GH_LOG: resolveLog,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const fakeRan =
+      existsSync(resolveLog) && readFileSync(resolveLog, "utf8").trim() !== "";
+    if (!fakeRan) {
+      throw new Error(
+        `PATH resolution for "gh" did not land on the fake at ${ghPath}: exit ${resolved.exitCode}, stdout ${resolved.stdout.toString().slice(0, 200)}`,
       );
     }
     console.log(`fanout CLI legs: fake bin ${binDir}, registry ${reg.url}`);
