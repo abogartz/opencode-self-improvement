@@ -152,6 +152,22 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
       `#!/bin/sh\nprintf '%s\\n' "$*" >> "${ghLog}"\nexit 0\n`,
     );
     chmodSync(ghPath, 0o755);
+    // Probe the fake gh by exec'ing it directly. If this runner cannot
+    // execute the fake (noexec mount, lost +x, bad shebang), fail here with
+    // the exact errno instead of letting it surface as an opaque exit 1
+    // several assertions downstream.
+    const probeLog = join(dir, "probe.log");
+    const probe = Bun.spawnSync([ghPath], {
+      env: { GH_LOG: probeLog },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (probe.exitCode !== 0) {
+      throw new Error(
+        `fake gh at ${ghPath} will not execute (exit ${probe.exitCode}): ${probe.stderr.toString()}`,
+      );
+    }
+    console.log(`fanout CLI legs: fake bin ${binDir}, registry ${reg.url}`);
     return { reg, ghLog, binDir };
   }
 
@@ -165,11 +181,19 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [exitCode, stderr] = await Promise.all([
+    const [exitCode, stdout, stderr] = await Promise.all([
       proc.exited,
+      new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
     ]);
-    return { exitCode, stderr };
+    return { exitCode, stdout, stderr };
+  }
+
+  // A failing leg must name the CLI's own output: an exit code alone cannot
+  // distinguish a dispatch failure from a wait failure from an environment
+  // refusal, and each has a different fix.
+  function why(res: { exitCode: number; stdout: string; stderr: string }) {
+    return `exit=${res.exitCode}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`;
   }
 
   test("a version the registry has never seen: exits non-zero, dispatches nothing", async () => {
@@ -181,10 +205,10 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
       FANOUT_READY_TIMEOUT_MS: "1500",
       GH_LOG: ghLog,
     });
-    expect(res.exitCode).toBe(1);
-    expect(res.stderr).toMatch(/not on the npm registry/);
+    expect(res.exitCode, why(res)).toBe(1);
+    expect(res.stderr, why(res)).toMatch(/not on the npm registry/);
     const dispatched = existsSync(ghLog) ? readFileSync(ghLog, "utf8") : "";
-    expect(dispatched.trim()).toBe("");
+    expect(dispatched.trim(), why(res)).toBe("");
   });
 
   test("a version that lands mid-wait is dispatched after it lands", async () => {
@@ -196,11 +220,11 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
       FANOUT_READY_TIMEOUT_MS: "5000",
       GH_LOG: ghLog,
     });
-    expect(res.exitCode).toBe(0);
+    expect(res.exitCode, why(res)).toBe(0);
     const dispatched = readFileSync(ghLog, "utf8");
-    expect(dispatched).toContain("abogartz/ocsi-dsh");
-    expect(dispatched).toContain("abogartz/ocsi-pi");
-    expect(dispatched).toContain("abogartz/ocsi-oh-my-pi");
+    expect(dispatched, why(res)).toContain("abogartz/ocsi-dsh");
+    expect(dispatched, why(res)).toContain("abogartz/ocsi-pi");
+    expect(dispatched, why(res)).toContain("abogartz/ocsi-oh-my-pi");
     // The wait survived at least one 404 before dispatching.
     expect(reg.hits.length).toBeGreaterThanOrEqual(2);
   });
@@ -214,12 +238,12 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
       FANOUT_READY_TIMEOUT_MS: "5000",
       GH_LOG: ghLog,
     });
-    expect(res.exitCode).toBe(0);
+    expect(res.exitCode, why(res)).toBe(0);
     const lines = readFileSync(ghLog, "utf8")
       .trim()
       .split("\n")
       .filter(Boolean);
-    expect(lines).toHaveLength(3);
+    expect(lines, why(res)).toHaveLength(3);
     // First check wins: no extra polling once the version resolves.
     expect(reg.hits).toHaveLength(1);
   });
