@@ -17,9 +17,24 @@
 //      per-script gate is not the render's budget: certificatesFor spends at
 //      most RENDER_BUDGET_MS across the whole fan-out;
 //   3. the bytes that run are the bytes that were checked. The confinement
-//      check resolves the path; the open that follows refuses symlink swaps
-//      (O_NOFOLLOW) and executes a frozen copy, so a store writer racing the
-//      check cannot substitute the file the certificate runs.
+//      check resolves the path and records the identity of the file it
+//      resolved to; the open that follows refuses anything that is not that
+//      file — O_NOFOLLOW where the platform has it, an identity comparison
+//      on every platform — and the child executes a frozen copy, so a store
+//      writer racing the check cannot substitute the file the certificate
+//      runs. The identity rides bigint end to end: on Windows the reported
+//      inode is a 64-bit NTFS file index, and the number form can exceed
+//      2^53, where a double folds two different files onto one value and
+//      the comparison cannot refuse what it never saw differ.
+//
+// The vouch this file performs is file identity inside the store, NOT
+// content authorship. Anyone who can write the store can author certificate
+// bytes; what the check vouches is that the bytes which run come from the
+// file that was checked — a regular file a store writer authored inside the
+// store is inside the vouch by construction. Confinement plus identity
+// binding refuse laundering execution out of the store and substitution in
+// the window between check and open; they do not make a certificate's
+// content trustworthy, and they do not cover in-place rewrites.
 //
 // The writer validates references at the single write choke point
 // (store/files/append.ts): store-relative, confined, an existing regular
@@ -32,6 +47,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  lstatSync,
   mkdtempSync,
   openSync,
   readSync,
@@ -43,7 +59,8 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { allowCertExec, memoryRoot } from "../core/config/paths.ts";
 import { CODE_CHECKED_TAG } from "../core/tags.ts";
-import { type Memory } from "../store/model/memory.ts";
+import type { Memory } from "../store/model/memory.ts";
+import { recordSyncBestEffort } from "../telemetry/record.ts";
 
 export interface VerifyVerdict {
   /** True when the certificate ran and reported failure (environment drift). */
@@ -98,8 +115,55 @@ const MAX_OUTPUT_BYTES = 1024 * 1024;
  *
  * Also the write choke point's validation rule (append.ts normalizeVerify):
  * the writer must not store a reference this function would refuse at render.
+ *
+ * The path alone is not enough for the render path: a confinement check and
+ * the open that follows are separated by a window a store writer can race, so
+ * the render path uses confineCertificateWithIdentity, which also records the
+ * identity of the file the check resolved. This wrapper stays for callers that
+ * only need the confined path (the write choke point validates, it does not
+ * open).
  */
 export function confineCertificate(verify: string): string | null {
+  return confineCertificateWithIdentity(verify)?.path ?? null;
+}
+
+/**
+ * The file a confinement check vouched for: the resolved, store-confined path
+ * plus the identity of the file at that path when the check resolved it.
+ * `readCertificateContent` refuses anything whose opened identity is not this
+ * one, so a swap between check and open cannot change what the certificate
+ * runs.
+ */
+export interface ConfinedCertificate {
+  /** The fully resolved, store-confined path the check resolved. */
+  path: string;
+  /**
+   * File identity at check time — compared against the opened file. bigint
+   * end to end: both values come from a {bigint:true} stat, so a 64-bit
+   * NTFS file index reaches the comparison without ever rounding through a
+   * double — a number-form id above 2^53 cannot tell two files apart.
+   */
+  dev: bigint;
+  ino: bigint;
+  /**
+   * Size and mtime of the same file: the fallback identity for the case
+   * where the filesystem reports no inode (ino 0n). Weak — a substitute
+   * crafted to match both passes — but non-vacuous where ino is not.
+   * Numbers, not bigints: magnitudes far below 2^53, unlike the id.
+   */
+  size: number;
+  mtimeMs: number;
+}
+
+/**
+ * confineCertificate plus the check-time identity of the resolved file —
+ * how the identity is captured (lstat, bigint), and why, is documented at
+ * certificateIdentity. A failed capture refuses the row like every other
+ * failure here: fail open, never fail into running something unstat'd.
+ */
+export function confineCertificateWithIdentity(
+  verify: string,
+): ConfinedCertificate | null {
   let root: string;
   try {
     root = realpathSync(memoryRoot());
@@ -115,27 +179,124 @@ export function confineCertificate(verify: string): string | null {
   const rel = relative(root, real);
   const inside =
     !!rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-  return inside ? real : null;
+  if (!inside) return null;
+  const identity = certificateIdentity(real);
+  if (!identity) return null;
+  return { path: real, ...identity };
 }
 
 /**
- * Read the certificate's bytes through a pinned file descriptor. O_NOFOLLOW
- * refuses a symlink AT OPEN: the confinement check above resolved the path a
- * moment ago, and a swap between check and open is exactly the race this
- * closes — the fd is pinned to the inode that was checked, so neither a swap
- * before the open nor one after it can change the bytes read. fstat requires
- * a regular file (not a directory, fifo or device), and the read is bounded.
+ * The identity of the file at `path`, or null when it cannot be stat'd.
+ * Exported for the identity tests: the file-vanished window between
+ * confinement and open is the same lstat failure this exercises, and a
+ * missing path is the deterministic way to drive it.
+ *
+ * The identity is captured with lstat, not stat: the resolved path is the
+ * check's answer, and if a symlink has appeared at it since — the race this
+ * file defends — the link's own identity is exactly what the open, which
+ * follows links on the platforms without O_NOFOLLOW, cannot match. A stat
+ * that fails (the file vanished between resolution and stat) refuses, like
+ * every other failure here: fail open for the row, never fail into running
+ * something that was not checked.
+ *
+ * {bigint:true}: the {dev, ino} pair never passes through a double on this
+ * path. On Windows st_ino is the NTFS file index, a 64-bit value that
+ * exceeds 2^53 routinely, and the number form would let two different
+ * files arrive at the comparison as one.
  */
-function readCertificateContent(certPath: string): Buffer | null {
+export function certificateIdentity(
+  path: string,
+): Pick<ConfinedCertificate, "dev" | "ino" | "size" | "mtimeMs"> | null {
+  try {
+    const st = lstatSync(path, { bigint: true });
+    return {
+      dev: st.dev,
+      ino: st.ino,
+      size: Number(st.size),
+      mtimeMs: Number(st.mtimeMs),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read the certificate's bytes through a pinned file descriptor, and prove
+ * the bytes belong to the file that was checked. Two defenses, both load-
+ * bearing:
+ *
+ * O_NOFOLLOW refuses a symlink AT OPEN on the platforms that have it.
+ * Windows has none — the flag is 0 there and the open follows links — so on
+ * Windows the identity comparison alone carries the refusal at open: the
+ * file the open landed on must be the file the check resolved, {dev, ino}
+ * equal at the full width the filesystem reports (bigint end to end — a
+ * number-form NTFS file index can exceed 2^53, and a lossy conversion makes
+ * the comparison blind to exactly the substitutions it exists to refuse).
+ * The comparison's reach is the reach of the identity fields the platform
+ * reports, so it is measured, never assumed: test/recall/
+ * windows-identity-probe.test.ts reports what the Windows runner gives.
+ * A swap after the open is already safe, because the fd is pinned to the
+ * inode it opened and the child runs a frozen copy written from these bytes.
+ *
+ * On POSIX the comparison is not redundant: O_NOFOLLOW refuses symlinks
+ * only, so a regular file renamed over the path between check and open
+ * passes it — the identity comparison refuses that swap too.
+ *
+ * fstat requires a regular file (not a directory, fifo or device), and the
+ * read is bounded. Where the filesystem reports no inode (ino 0n), the
+ * comparison degrades to size + mtime — see sameCertificateFile for what
+ * that branch is and is not. An identity refusal writes a best-effort
+ * evidence line (cert_identity_refused) naming the branch that refused and
+ * both identities compared: a refusal indistinguishable from a missing
+ * script is a silent boundary, and silent boundaries do not get debugged.
+ *
+ * Exported for the identity tests: the swap-refusal proof drives the real
+ * open and comparison, not a re-implementation of them.
+ */
+export function readCertificateContent(
+  cert: ConfinedCertificate,
+): Buffer | null {
+  // Single-open discipline: the path is opened exactly once and every later
+  // look (both fstats below) re-observes the SAME fd. Opening the path a
+  // second time "just to re-check" re-creates the window between the opens.
   let fd: number;
   try {
-    fd = openSync(certPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    fd = openSync(cert.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   } catch {
     return null;
   }
   try {
+    // The numeric fstat carries the regular-file check and the read budget
+    // (a numeric size); the identity is read from the SAME pinned fd in
+    // bigint form, so the {dev, ino} comparison never sees a rounded id.
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_CERT_BYTES) return null;
+    const opened = fstatSync(fd, { bigint: true });
+    const openedId = {
+      dev: opened.dev,
+      ino: opened.ino,
+      size: Number(opened.size),
+      mtimeMs: Number(opened.mtimeMs),
+    };
+    if (!sameCertificateFile(cert, openedId)) {
+      recordSyncBestEffort(
+        "cert_identity_refused",
+        {
+          branch: refusalBranch(cert),
+          checked_dev: cert.dev.toString(),
+          checked_ino: cert.ino.toString(),
+          checked_size: cert.size,
+          checked_mtime_ms: cert.mtimeMs,
+          opened_dev: openedId.dev.toString(),
+          opened_ino: openedId.ino.toString(),
+          opened_size: openedId.size,
+          opened_mtime_ms: openedId.mtimeMs,
+          path: cert.path,
+        },
+        false,
+      );
+      return null;
+    }
     const bytes = Buffer.alloc(MAX_CERT_BYTES + 1);
     let length = 0;
     while (length < bytes.length) {
@@ -147,6 +308,45 @@ function readCertificateContent(certPath: string): Buffer | null {
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * Which branch of the comparison decides for this identity — the one the
+ * refusal diagnostic names. Read from the same predicate the comparison
+ * branches on, so the diagnostic cannot drift from the decision.
+ */
+function refusalBranch(
+  checked: Pick<ConfinedCertificate, "ino">,
+): "id" | "size_mtime" {
+  return checked.ino !== 0n ? "id" : "size_mtime";
+}
+
+/**
+ * Does the file that was opened carry the identity the check recorded?
+ * Exported for the unit tests: every refusal case (wrong inode, wrong
+ * device, the ino-less fallback) is a comparison of two identities, and
+ * synthetic ones pin each branch without racing the filesystem.
+ */
+export function sameCertificateFile(
+  checked: Pick<ConfinedCertificate, "dev" | "ino" | "size" | "mtimeMs">,
+  opened: Pick<ConfinedCertificate, "dev" | "ino" | "size" | "mtimeMs">,
+): boolean {
+  if (refusalBranch(checked) === "id") {
+    // Identity available: the pair is the file's. A different inode means a
+    // different file (or a recreated one — both are swaps); a different
+    // device means a different volume. The comparison is bigint-to-bigint:
+    // on Windows st_ino is the NTFS file index, a 64-bit value that exceeds
+    // 2^53 routinely, and the float64 every number field rides would fold
+    // neighbouring ids into one value — two different files would compare
+    // as the same file, and the read would run the substitute's bytes.
+    return opened.dev === checked.dev && opened.ino === checked.ino;
+  }
+  // No inode to compare (ino 0n): comparing 0n to 0n would pass for any
+  // file, so fall back to the weaker size + mtime discriminator rather than
+  // let the check go vacuous. This branch is weak BY DESIGN and craftable:
+  // a substitute built to match size and mtime passes it. It is the floor
+  // that keeps an id-less filesystem non-vacuous, not a sound identity test.
+  return opened.size === checked.size && opened.mtimeMs === checked.mtimeMs;
 }
 
 /**
@@ -298,12 +498,16 @@ export function runCertificate(
   verify: string,
   repoDir: string,
 ): VerifyVerdict | null {
-  const confined = confineCertificate(verify);
+  const confined = confineCertificateWithIdentity(verify);
   if (!confined) return null;
   const content = readCertificateContent(confined);
   if (!content) return null;
-  return executeCertificateContent(content, repoDir, COST_GATE_MS, confined)
-    .verdict;
+  return executeCertificateContent(
+    content,
+    repoDir,
+    COST_GATE_MS,
+    confined.path,
+  ).verdict;
 }
 
 /** The flagged object a failed certificate renders in place of the prose. */
@@ -377,7 +581,7 @@ export function certificatesFor(
   let spent = 0;
   for (const m of rows) {
     if (!m.verify) continue;
-    const confined = confineCertificate(m.verify);
+    const confined = confineCertificateWithIdentity(m.verify);
     let v: VerifyVerdict | null;
     const remaining = budgetMs - spent;
     if (remaining <= 0) {
@@ -396,7 +600,7 @@ export function certificatesFor(
             content,
             repoDir,
             Math.min(COST_GATE_MS, remaining),
-            confined,
+            confined.path,
           );
           v = run.verdict;
           spent += run.spentMs;
@@ -424,7 +628,7 @@ export function certificatesFor(
     }
     // The memo keys on content, so a twin row's verdict can carry a twin's
     // path; the render quotes THIS row's confined path, never the memo's.
-    const rv = { ...v, path: confined ?? v.path };
+    const rv = { ...v, path: confined ? confined.path : v.path };
     const base = baseOf ? baseOf(m) : m;
     out.set(
       m,

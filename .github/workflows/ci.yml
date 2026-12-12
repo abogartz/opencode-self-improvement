@@ -107,6 +107,13 @@ jobs:
     # Pull-request-only, like every leg below: see the event matrix up top.
     if: github.event_name == 'pull_request'
     runs-on: windows-latest
+    # Git for Windows' `ln -s` copies the target unless MSYS names native
+    # symlinks, so without this a test that races a certificate against a
+    # symlink swap never places a symlink and the job reports on a shape the
+    # test does not intend. nativestrict makes `ln` create the symlink the
+    # assertion names, or fail loudly instead of substituting a copy.
+    env:
+      MSYS: winsymlinks:nativestrict
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
