@@ -26,7 +26,11 @@
 // (.github/workflows/ci.yml:115-116) and R7's meaning leans on it — a
 // job whose declared environment did not reach the child is a broken
 // harness, not a correct platform answering differently, so that one
-// shape asserts, with a failure message naming the env line. Everything
+// shape asserts, in its own test, with a failure message naming the env
+// line. The contract belongs to the CI job, so the gate runs where
+// GITHUB_ACTIONS is set; a box that refuses link creation records the
+// gate as a skip, because there `ln -s` places nothing whatever the env
+// says, and that is a capability, not a broken harness. Everything
 // else is printed for the log and read by a human. Windows-only: on POSIX
 // the whole file skips and the suite is untouched. Nothing here imports
 // store code; the probe touches only its own temp directories, and it
@@ -47,6 +51,86 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const IS_WINDOWS = process.platform === "win32";
+const IN_CI_JOB = !!process.env["GITHUB_ACTIONS"];
+
+/**
+ * Can this box place a real symlink at all? Probed once with
+ * fs.symlinkSync: where link creation is refused, `ln -s` under
+ * nativestrict fails too, so the harness gate has nothing to measure.
+ */
+const CAN_PLACE_SYMLINK = (() => {
+  if (!IS_WINDOWS) return false;
+  const dir = mkdtempSync(join(tmpdir(), "osi-probe-736-cap-"));
+  try {
+    const target = join(dir, "target");
+    const link = join(dir, "link");
+    writeFileSync(target, "x");
+    try {
+      symlinkSync(target, link);
+      return lstatSync(link).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
+/** What `ln -s target link` left at the link path under `env`. */
+function lnShape(
+  target: string,
+  link: string,
+  env: Record<string, string | undefined>,
+): {
+  exit: number | null;
+  spawnError: string;
+  stderr: string;
+  placed: boolean;
+  isLink: boolean;
+  isFile: boolean;
+  size: number | string;
+  shape: string;
+} {
+  const res = spawnSync("sh", ["-c", `ln -s '${target}' '${link}'`], {
+    encoding: "utf8",
+    env,
+  });
+  let placed = false;
+  let isLink = false;
+  let isFile = false;
+  let size: number | string = "n/a";
+  try {
+    const st = lstatSync(link);
+    placed = true;
+    isLink = st.isSymbolicLink();
+    isFile = st.isFile();
+    size = st.size;
+  } catch {
+    // Nothing at the path: ln placed nothing (a failure, not a copy).
+  }
+  // A copy is a REGULAR file at the link path with the target's size; a
+  // symlink is isSymbolicLink; a failure leaves nothing. Name the shape
+  // directly so the log answers without interpretation.
+  const shape = !placed
+    ? "nothing"
+    : isLink
+      ? "symlink"
+      : isFile
+        ? "regular-file"
+        : "other";
+  return {
+    exit: res.status,
+    spawnError: res.error
+      ? ((res.error as { code?: string }).code ?? String(res.error))
+      : "none",
+    stderr: (res.stderr ?? "").trim(),
+    placed,
+    isLink,
+    isFile,
+    size,
+    shape,
+  };
+}
 
 type StatFields = {
   dev: bigint | number;
@@ -89,76 +173,62 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
         // MSYS stripped — the shape of a job that never set it.
         ["msys-removed", envNoMsys],
       ];
-      const shapes: Record<string, string> = {};
+      report("symlinkCapable", CAN_PLACE_SYMLINK);
       for (const [label, env] of cases) {
         report(`ln.${label}.msysSeen`, env["MSYS"] ?? "unset");
-        const link = join(dir, `link-${label}`);
-        const res = spawnSync("sh", ["-c", `ln -s '${target}' '${link}'`], {
-          encoding: "utf8",
-          env,
-        });
-        report(`ln.${label}.exit`, res.status);
-        report(
-          `ln.${label}.spawnError`,
-          res.error
-            ? ((res.error as { code?: string }).code ?? String(res.error))
-            : "none",
-        );
-        const stderr = (res.stderr ?? "").trim();
-        if (stderr) report(`ln.${label}.lnStderr`, stderr);
-        let placed = false;
-        let isLink = false;
-        let isFile = false;
-        let size: number | string = "n/a";
-        try {
-          const st = lstatSync(link);
-          placed = true;
-          isLink = st.isSymbolicLink();
-          isFile = st.isFile();
-          size = st.size;
-        } catch {
-          // Nothing at the path: ln placed nothing (a failure, not a copy).
-        }
-        report(`ln.${label}.placed`, placed);
-        report(`ln.${label}.isSymbolicLink`, placed ? isLink : "n/a");
-        report(`ln.${label}.isFile`, placed ? isFile : "n/a");
-        report(`ln.${label}.size`, size);
-        // A copy is a REGULAR file at the link path with the target's size;
-        // a symlink is isSymbolicLink; a failure leaves nothing. Name the
-        // shape directly so the log answers without interpretation.
-        const shape = !placed
-          ? "nothing"
-          : isLink
-            ? "symlink"
-            : isFile
-              ? "regular-file"
-              : "other";
-        report(`ln.${label}.shape`, shape);
-        shapes[label] = shape;
+        const r = lnShape(target, join(dir, `link-${label}`), env);
+        report(`ln.${label}.exit`, r.exit);
+        report(`ln.${label}.spawnError`, r.spawnError);
+        if (r.stderr) report(`ln.${label}.lnStderr`, r.stderr);
+        report(`ln.${label}.placed`, r.placed);
+        report(`ln.${label}.isSymbolicLink`, r.placed ? r.isLink : "n/a");
+        report(`ln.${label}.isFile`, r.placed ? r.isFile : "n/a");
+        report(`ln.${label}.size`, r.size);
+        report(`ln.${label}.shape`, r.shape);
       }
-      // The one gate in this file, and it is the harness contract rather
-      // than platform behaviour: the test-windows job declares
-      // MSYS: winsymlinks:nativestrict (.github/workflows/ci.yml:115-116)
-      // so the R7 swapper's `ln -s` places the symlink the race names —
-      // without it `ln -s` exits 0 leaving a regular file carrying the
-      // target's bytes (the msys-removed case measures exactly that), the
-      // tick marker still counts, and R7 proves nothing. The declared
-      // environment reaching the child is what is under test here.
-      expect(
-        shapes["inherited"],
-        `ln -s under the inherited job env placed "${shapes["inherited"]}", ` +
-          `not a symlink. .github/workflows/ci.yml:115-116 declares ` +
-          `MSYS: winsymlinks:nativestrict for the test-windows job, and R7's ` +
-          `symlink race only means what it says when that declared ` +
-          `environment reached the child. A job whose declared env did not ` +
-          `reach the child is a broken harness — restore the env line or ` +
-          `fix how the job passes it — not a correct platform answering ` +
-          `differently.`,
-      ).toBe("symlink");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // The one gate in this file, and it is the harness contract rather than
+  // platform behaviour: the test-windows job declares
+  // MSYS: winsymlinks:nativestrict (.github/workflows/ci.yml:115-116) so
+  // the R7 swapper's `ln -s` places the symlink the race names — without
+  // it `ln -s` exits 0 leaving a regular file carrying the target's bytes,
+  // the tick marker still counts, and R7 proves nothing. The declared
+  // environment reaching the child is what is under test, so the gate runs
+  // in the CI job; on a box that refuses link creation `ln -s` places
+  // nothing under any env, so the gate is a recorded skip there.
+  test.skipIf(!IN_CI_JOB || !CAN_PLACE_SYMLINK)(
+    "ln -s under the job env places a real symlink",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "osi-probe-736-gate-"));
+      try {
+        const target = join(dir, "target.txt");
+        writeFileSync(target, "probe-target-bytes\n");
+        const msysSeen = process.env["MSYS"] ?? "unset";
+        const r = lnShape(target, join(dir, "link"), { ...process.env });
+        const cause =
+          msysSeen === "unset"
+            ? "MSYS did not reach this process: the declared environment " +
+              "is missing, so ln copied the target instead of linking it"
+            : `MSYS=${msysSeen} reached this process, yet ln left ` +
+              `"${r.shape}" (exit ${r.exit})`;
+        expect(
+          r.shape,
+          `ln -s under the job env placed "${r.shape}", not a symlink. ` +
+            `${cause}. .github/workflows/ci.yml:115-116 declares ` +
+            `MSYS: winsymlinks:nativestrict for the test-windows job, and ` +
+            `R7's symlink race only means what it says when that declared ` +
+            `environment reached the child — restore the env line or fix ` +
+            `how the job passes it.`,
+        ).toBe("symlink");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("fs.symlinkSync succeeds or names its error code", () => {
     const dir = mkdtempSync(join(tmpdir(), "osi-probe-736-sym-"));
