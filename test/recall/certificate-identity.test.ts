@@ -126,11 +126,14 @@ describe("check-time identity capture", () => {
     expect(certificateIdentity(join(memoryRoot(), "gone.sh"))).toBeNull();
   });
 
-  test("a symlink out of the store is still refused by confinement", () => {
-    symlinkSync(evil, join(memoryRoot(), "launder.sh"));
-    expect(confineCertificateWithIdentity("launder.sh")).toBeNull();
-    expect(confineCertificate("launder.sh")).toBeNull();
-  });
+  test.skipIf(!canPlaceSymlink)(
+    "a symlink out of the store is still refused by confinement",
+    () => {
+      symlinkSync(evil, join(memoryRoot(), "launder.sh"));
+      expect(confineCertificateWithIdentity("launder.sh")).toBeNull();
+      expect(confineCertificate("launder.sh")).toBeNull();
+    },
+  );
 
   test.skipIf(!canPlaceSymlink)(
     "the capture rides the link's own identity, not the target's",
