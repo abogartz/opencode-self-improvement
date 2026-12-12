@@ -33,8 +33,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { memoryRoot } from "../../src/core/config/paths.ts";
+import { evidenceDir, memoryRoot } from "../../src/core/config/paths.ts";
+import { type Fields, parseLine } from "../../src/core/logfmt/format.ts";
 import { CODE_CHECKED_TAG } from "../../src/core/tags.ts";
+import { dateStr } from "../../src/core/time.ts";
 import {
   certificateIdentity,
   certificatesFor,
@@ -45,6 +47,30 @@ import {
 } from "../../src/recall/verify.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+
+// The lstat-class guards below need a box that can place a real symlink.
+// Probe the capability once — the same discriminator
+// windows-identity-probe.test.ts prints as symlinkSync.ok — and record the
+// guards as skips where it refuses. The guards used to swallow a
+// symlinkSync failure (console.warn plus return), which Bun records as a
+// PASS, so a policy-restricted box said the guard ran when it did not; the
+// pass/skip count now answers "did the lstat-class guard run on this box".
+const canPlaceSymlink = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "osi-cert-id-symlink-probe-"));
+  try {
+    const target = join(dir, "target");
+    const link = join(dir, "link");
+    writeFileSync(target, "x");
+    try {
+      symlinkSync(target, link);
+      return lstatSync(link).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
 
 let root: string;
 let evil: string;
@@ -106,35 +132,28 @@ describe("check-time identity capture", () => {
     expect(confineCertificate("launder.sh")).toBeNull();
   });
 
-  test("the capture rides the link's own identity, not the target's", () => {
-    // The check must NOT follow links. The open follows them on the
-    // platforms without O_NOFOLLOW, so a capture that recorded the TARGET's
-    // identity for a symlink would make a link placed over the path compare
-    // equal to the file the open lands on — the substitution would pass.
-    // A stat-based capture fails exactly this way; this test refuses that
-    // edit deterministically, with no race.
-    const target = writeCert("target.sh", "exit 0");
-    const link = join(memoryRoot(), "alias.sh");
-    try {
+  test.skipIf(!canPlaceSymlink)(
+    "the capture rides the link's own identity, not the target's",
+    () => {
+      // The check must NOT follow links. The open follows them on the
+      // platforms without O_NOFOLLOW, so a capture that recorded the TARGET's
+      // identity for a symlink would make a link placed over the path compare
+      // equal to the file the open lands on — the substitution would pass.
+      // A stat-based capture fails exactly this way; this test refuses that
+      // edit deterministically, with no race.
+      const target = writeCert("target.sh", "exit 0");
+      const link = join(memoryRoot(), "alias.sh");
       symlinkSync(target, link);
-    } catch {
-      // Windows without the symlink privilege cannot place a symlink; the
-      // probe reports what a runner does, and a platform that cannot build
-      // the class skips it rather than failing it.
-      console.warn(
-        "certificate-identity: lstat-class test skipped — this platform cannot create symlinks",
-      );
-      return;
-    }
-    const viaLink = certificateIdentity(link);
-    expect(viaLink).not.toBeNull();
-    const viaTarget = certificateIdentity(realpathSync(target));
-    expect(viaTarget).not.toBeNull();
-    expect(viaLink!.ino).not.toBe(viaTarget!.ino);
-    const linkStat = lstatSync(link, { bigint: true });
-    expect(viaLink!.dev).toBe(linkStat.dev);
-    expect(viaLink!.ino).toBe(linkStat.ino);
-  });
+      const viaLink = certificateIdentity(link);
+      expect(viaLink).not.toBeNull();
+      const viaTarget = certificateIdentity(realpathSync(target));
+      expect(viaTarget).not.toBeNull();
+      expect(viaLink!.ino).not.toBe(viaTarget!.ino);
+      const linkStat = lstatSync(link, { bigint: true });
+      expect(viaLink!.dev).toBe(linkStat.dev);
+      expect(viaLink!.ino).toBe(linkStat.ino);
+    },
+  );
 });
 
 describe("identity comparison at open", () => {
@@ -248,27 +267,96 @@ describe("swap refusal through the real open", () => {
     expect(existsSync(evilRan)).toBe(false);
   });
 
-  test("a symlink swap is still refused at open", () => {
-    const victim = writeCert("victim.sh", 'echo "benign"');
-    const confined = confineCertificateWithIdentity("victim.sh")!;
-    try {
+  test.skipIf(!canPlaceSymlink)(
+    "a symlink swap is still refused at open",
+    () => {
+      const victim = writeCert("victim.sh", 'echo "benign"');
+      const confined = confineCertificateWithIdentity("victim.sh")!;
+      // Where the platform refuses link creation this is a recorded skip on
+      // the probed capability, not a swallowed failure: the rename-swap test
+      // above is the refusal that applies on such a box, and the pass/skip
+      // count says which one ran.
       rmSync(victim);
       symlinkSync(evil, victim);
-    } catch {
-      // Windows without the symlink privilege cannot place a symlink, and the
-      // swap that arrives instead is a regular file — the rename-swap test
-      // above is the refusal that applies on this platform. Say so rather
-      // than fail a test the platform cannot run.
-      console.warn(
-        "certificate-identity: symlink swap skipped — this platform cannot create symlinks",
-      );
-      return;
-    }
-    // On POSIX this refuses at the open (O_NOFOLLOW); on Windows the open
-    // follows the link and the identity comparison refuses it. Either way
-    // the substitute's bytes are never read.
+      // On POSIX this refuses at the open (O_NOFOLLOW); on Windows the open
+      // follows the link and the identity comparison refuses it. Either way
+      // the substitute's bytes are never read.
+      expect(readCertificateContent(confined)).toBeNull();
+      expect(existsSync(evilRan)).toBe(false);
+    },
+  );
+
+  test("a refusal through the real open records its cert_identity_refused line", () => {
+    // The refusal diagnostic is the one thing that lets a future seat answer
+    // "is this check holding or vacuous on that box" without a race
+    // assertion and a log dig, so the line is pinned here, read back from
+    // the day file the writer actually wrote to. Delete the
+    // recordSyncBestEffort call in readCertificateContent and this is the
+    // test that goes red.
+    const victim = writeCert("victim.sh", 'echo "benign"');
+    const confined = confineCertificateWithIdentity("victim.sh")!;
+    // Branch "id": a regular file renamed over the certificate's path — the
+    // swap the identity comparison exists for — driven through the real
+    // open, not a synthetic pair.
+    rmSync(victim);
+    renameSync(evil, victim);
+    const swappedIn = statSync(victim, { bigint: true });
     expect(readCertificateContent(confined)).toBeNull();
-    expect(existsSync(evilRan)).toBe(false);
+    // Branch "size_mtime": the ino-less fallback through the same open —
+    // the checked side carries ino 0n, so size decides the refusal.
+    const other = realpathSync(writeCert("other.sh", "exit 0\n"));
+    const st = statSync(other, { bigint: true });
+    const noInode = {
+      path: other,
+      dev: st.dev,
+      ino: 0n,
+      size: Number(st.size),
+      mtimeMs: Number(st.mtimeMs),
+    };
+    expect(
+      readCertificateContent({ ...noInode, size: Number(st.size) + 1 }),
+    ).toBeNull();
+    // The line's home is join(memoryRoot(), "evidence") — the directory the
+    // writer resolves (evidenceDir, src/core/config/paths.ts:48-50) — and
+    // the day file it appends to.
+    const dayFile = join(evidenceDir(), `${dateStr()}.logfmt`);
+    expect(existsSync(dayFile), `no evidence day file at ${dayFile}`).toBe(
+      true,
+    );
+    const refusals = readFileSync(dayFile, "utf8")
+      .split("\n")
+      .map((line) => parseLine(line))
+      .filter(
+        (fields): fields is Fields =>
+          fields !== null && fields["ev"] === "cert_identity_refused",
+      );
+    expect(refusals).toHaveLength(2);
+    const byBranch = new Map<string, Fields>(
+      refusals.map((f) => [String(f["branch"]), f]),
+    );
+    // branch=id: the line names the branch that refused, and both
+    // identities parse back to the files actually compared — checked is the
+    // original certificate, opened the swapped-in file's own inode.
+    const idLine = byBranch.get("id");
+    expect(
+      idLine,
+      "no cert_identity_refused line with branch=id",
+    ).toBeDefined();
+    expect(idLine!["checked_dev"]).toBe(confined.dev.toString());
+    expect(idLine!["checked_ino"]).toBe(confined.ino.toString());
+    expect(idLine!["opened_dev"]).toBe(swappedIn.dev.toString());
+    expect(idLine!["opened_ino"]).toBe(swappedIn.ino.toString());
+    expect(idLine!["opened_ino"]).not.toBe(idLine!["checked_ino"]);
+    // branch=size_mtime: the fallback branch names itself, carries the
+    // checked side's zero inode, and the opened identity parses.
+    const smLine = byBranch.get("size_mtime");
+    expect(
+      smLine,
+      "no cert_identity_refused line with branch=size_mtime",
+    ).toBeDefined();
+    expect(smLine!["checked_ino"]).toBe("0");
+    expect(smLine!["checked_dev"]).toBe(st.dev.toString());
+    expect(smLine!["opened_ino"]).toBe(st.ino.toString());
   });
 });
 

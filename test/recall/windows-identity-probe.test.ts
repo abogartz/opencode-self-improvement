@@ -19,7 +19,14 @@
 //
 // Report, do not gate: the probe asserts only what cannot turn a correct
 // platform red for the wrong reason — the {bigint:true} form really
-// returns bigints, since the product path now relies on it. Everything
+// returns bigints, since the product path now relies on it. The one
+// exception is the harness contract, not platform behaviour: `ln -s`
+// under the inherited job env must place a real symlink, because the
+// test-windows job declares MSYS: winsymlinks:nativestrict
+// (.github/workflows/ci.yml:115-116) and R7's meaning leans on it — a
+// job whose declared environment did not reach the child is a broken
+// harness, not a correct platform answering differently, so that one
+// shape asserts, with a failure message naming the env line. Everything
 // else is printed for the log and read by a human. Windows-only: on POSIX
 // the whole file skips and the suite is untouched. Nothing here imports
 // store code; the probe touches only its own temp directories, and it
@@ -82,6 +89,7 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
         // MSYS stripped — the shape of a job that never set it.
         ["msys-removed", envNoMsys],
       ];
+      const shapes: Record<string, string> = {};
       for (const [label, env] of cases) {
         report(`ln.${label}.msysSeen`, env["MSYS"] ?? "unset");
         const link = join(dir, `link-${label}`);
@@ -118,17 +126,35 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
         // A copy is a REGULAR file at the link path with the target's size;
         // a symlink is isSymbolicLink; a failure leaves nothing. Name the
         // shape directly so the log answers without interpretation.
-        report(
-          `ln.${label}.shape`,
-          !placed
-            ? "nothing"
-            : isLink
-              ? "symlink"
-              : isFile
-                ? "regular-file"
-                : "other",
-        );
+        const shape = !placed
+          ? "nothing"
+          : isLink
+            ? "symlink"
+            : isFile
+              ? "regular-file"
+              : "other";
+        report(`ln.${label}.shape`, shape);
+        shapes[label] = shape;
       }
+      // The one gate in this file, and it is the harness contract rather
+      // than platform behaviour: the test-windows job declares
+      // MSYS: winsymlinks:nativestrict (.github/workflows/ci.yml:115-116)
+      // so the R7 swapper's `ln -s` places the symlink the race names —
+      // without it `ln -s` exits 0 leaving a regular file carrying the
+      // target's bytes (the msys-removed case measures exactly that), the
+      // tick marker still counts, and R7 proves nothing. The declared
+      // environment reaching the child is what is under test here.
+      expect(
+        shapes["inherited"],
+        `ln -s under the inherited job env placed "${shapes["inherited"]}", ` +
+          `not a symlink. .github/workflows/ci.yml:115-116 declares ` +
+          `MSYS: winsymlinks:nativestrict for the test-windows job, and R7's ` +
+          `symlink race only means what it says when that declared ` +
+          `environment reached the child. A job whose declared env did not ` +
+          `reach the child is a broken harness — restore the env line or ` +
+          `fix how the job passes it — not a correct platform answering ` +
+          `differently.`,
+      ).toBe("symlink");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
