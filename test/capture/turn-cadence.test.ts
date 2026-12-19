@@ -136,6 +136,77 @@ test("a duplicate cumulative snapshot does not advance the cadence", async () =>
   }
 });
 
+describe("delayed cumulative receipts", () => {
+  const first: SessionUsage = {
+    sessionID: "writer",
+    cumulative: true,
+    input: 10,
+    read: 1,
+    write: 2,
+    output: 5,
+  };
+  const second = { ...first, input: 12, output: 7 };
+
+  for (const acrossRegistrations of [false, true]) {
+    const source = acrossRegistrations
+      ? "a second registration"
+      : "the same registration";
+    test(`replaying both totals through ${source} after completion costs no extra call`, async () => {
+      const a = cadenceFixture(2);
+      const b = acrossRegistrations ? cadenceFixture(2) : a;
+      try {
+        for (const f of [a, b]) {
+          await f.capture.onTurnCapture?.("writer", { ...first });
+          await f.capture.onTurnCapture?.("writer", { ...second });
+          expect(a.calls).toHaveLength(1);
+          if (b !== a) expect(b.calls).toHaveLength(0);
+        }
+      } finally {
+        await a.capture.cleanup?.();
+        if (b !== a) await b.capture.cleanup?.();
+      }
+    });
+  }
+
+  test("copies leave the next boundary intact and distinct corrections count", async () => {
+    const f = cadenceFixture(4);
+    const send = (usage: SessionUsage) =>
+      f.capture.onTurnCapture?.("writer", usage);
+    try {
+      await send(first);
+      await send(second);
+      // The message-less fallback reports the same session total.
+      await send({ ...first, cumulative: undefined });
+      // A different breakdown with the same sum is the third receipt.
+      await send({ ...second, input: 11, output: 8 });
+      expect(f.calls).toHaveLength(0);
+      // An unseen lower total is a correction, not a replay.
+      await send({ ...first, input: 9 });
+      expect(f.calls).toHaveLength(1);
+    } finally {
+      await f.capture.cleanup?.();
+    }
+  });
+
+  test("a total first delivered mid-pass stays seen after later totals", async () => {
+    const f = cadenceFixture(1);
+    const send = (usage: SessionUsage) =>
+      f.capture.onTurnCapture?.("writer", usage);
+    try {
+      const pass = send(first);
+      const suppressed = send(second);
+      await Promise.all([pass, suppressed]);
+      expect(f.calls).toHaveLength(1);
+      await send({ ...second, reasoning: 0 });
+      expect(f.calls).toHaveLength(2);
+      await send(second);
+      expect(f.calls).toHaveLength(2);
+    } finally {
+      await f.capture.cleanup?.();
+    }
+  });
+});
+
 test("a message receipt counts once per messageID, not per streaming update", async () => {
   const f = cadenceFixture(2);
   try {

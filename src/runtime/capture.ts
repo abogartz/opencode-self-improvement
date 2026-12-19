@@ -211,7 +211,7 @@ export function resetCaptureCooldowns(): void {
 type TurnCadenceEntry = {
   count: number;
   inFlight: boolean;
-  seen: { total: string | null; messages: Set<string> };
+  seen: { totals: Set<string>; messages: Set<string> };
 };
 
 const turnCadenceState = new Map<string, TurnCadenceEntry>();
@@ -228,7 +228,7 @@ function turnCadenceEntry(sid: string): TurnCadenceEntry {
     entry = {
       count: 0,
       inFlight: false,
-      seen: { total: null, messages: new Set() },
+      seen: { totals: new Set(), messages: new Set() },
     };
     turnCadenceState.set(sid, entry);
   }
@@ -1802,11 +1802,10 @@ export function configureAutoCapture(
       // per-closure state made two registrations strangers (one turn
       // boundary, two identical passes).
       //
-      // A receipt counts when it is new to accounting, mirroring the rules
-      // in src/status/usage.ts: a cumulative (or message-less) receipt is a
-      // session total, and a total already seen for the session does not
-      // count; a message receipt counts once per messageID, so a streaming
-      // update that overwrites its own receipt does not count again. That
+      // As in src/status/usage.ts, a cumulative (or message-less) receipt is a
+      // session total. The cadence counts each distinct total once per session.
+      // A message receipt counts once per messageID, so a streaming update
+      // that overwrites its own receipt does not count again. That
       // is what keeps the lifecycle re-emissions of a cumulative snapshot -
       // pi reports the session total at session_start, after every agent
       // loop, at session_tree, and at shutdown - from advancing the
@@ -1830,8 +1829,11 @@ export function configureAutoCapture(
               usage.output,
               usage.reasoning ?? "",
             ].join("\u0000");
-            if (seen.total === snapshot) return false;
-            seen.total = snapshot;
+            // Copies can arrive after newer totals, even after a pass ends.
+            // Keep each distinct tuple for the life of this cadence entry.
+            // A high-water mark would also drop unseen corrections.
+            if (seen.totals.has(snapshot)) return false;
+            seen.totals.add(snapshot);
             return true;
           }
           if (seen.messages.has(usage.messageID)) return false;
