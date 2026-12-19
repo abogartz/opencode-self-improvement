@@ -32,9 +32,20 @@ export function sessionDirectoryFromMessages(
 }
 
 /** session.get returns either a row or a {data: row} response. */
-export function sessionDirectoryFromRow(result: unknown): string | undefined {
+function sessionRow(result: unknown) {
   const response = fields(result);
-  const row = fields(response.data ?? response);
+  return fields(response.data ?? response);
+}
+
+export function sessionModelFromRow(result: unknown) {
+  const { providerID, id } = fields(sessionRow(result).model);
+  return typeof providerID === "string" && typeof id === "string"
+    ? { providerID, id }
+    : undefined;
+}
+
+export function sessionDirectoryFromRow(result: unknown): string | undefined {
+  const row = sessionRow(result);
   const directory = fields(row.location).directory ?? row.directory;
   return typeof directory === "string" && directory ? directory : undefined;
 }

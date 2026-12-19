@@ -1,6 +1,8 @@
 import type { MemoryCaptureHost } from "opencode-self-improvement/host";
+import { forModel, parseCaptureOptions } from "./capture-options.ts";
 import type { PluginCtx } from "./context.ts";
 import { captureSessionID } from "./observations.ts";
+import { sessionModelFromRow } from "./identity.ts";
 import { parseGenerateSampling } from "opencode-self-improvement/host";
 import { decodeTranscript } from "./transcript.ts";
 
@@ -37,30 +39,28 @@ export function captureTriggerFor(event: unknown): boolean {
   );
 }
 
-export function createOpenCodeCapture(ctx: PluginCtx): MemoryCaptureHost {
+export function createOpenCodeCapture(
+  ctx: PluginCtx,
+  entries = parseCaptureOptions(ctx.options),
+): MemoryCaptureHost {
   const eventApi = ctx.event;
-  // The route is chosen by the knob, not by feature detection, and it has
-  // three arms. An explicit captureModel rides the host's generate.text
-  // with that model. An omitted captureModel rides generate.text with the
-  // session's resolved model — the bounded extraction request, exactly the
-  // base route — UNLESS a valid generateOverrides lock is set, which pulls
-  // the route onto the session's own session.generate so a session
-  // http.request hook can see and rewrite the wire request; the session
-  // context that ride carries is the opt-in cost of that visibility. A
-  // malformed knob cannot lock, so it takes the bounded arm (core's parse
-  // in configureAutoCapture has already warned and left the rewrite off).
-  // generateText is defined
-  // exactly when the active arm's host function exists, so the heartbeat
-  // names the arm that will run and a host missing it fails closed.
+  // A pinned model must travel explicitly. Session generation always inherits
+  // the session model and carries its history and tools. Choose it only for
+  // the lock or a match on this pass, never just because a map exists.
   const pinned = ctx.options?.captureModel !== undefined;
   const locked = !pinned && parseGenerateSampling(ctx.options).kind === "lock";
-  const generateApi = locked ? undefined : ctx.generate;
-  const sessionApi = locked ? ctx.session : undefined;
+  const mixed = !locked && entries.size > 0;
+  const bounded = locked ? undefined : ctx.generate;
+  const session = locked || mixed ? ctx.session : undefined;
   return {
     subscribedEvents: CAPTURE_EVENT_TYPES,
     capabilityLabels: {
       turnEndEvents: "event.subscribe",
-      generateText: locked ? "session.generate" : "generate.text",
+      generateText: locked
+        ? "session.generate"
+        : mixed
+          ? "generate.text/session.generate"
+          : "generate.text",
       readTranscript: "session.context",
     },
     turnEndEvents: eventApi?.subscribe
@@ -76,28 +76,47 @@ export function createOpenCodeCapture(ctx: PluginCtx): MemoryCaptureHost {
       ? async (sessionID) =>
           decodeTranscript(await ctx.session?.context?.({ sessionID }))
       : undefined,
-    generateText: generateApi?.text
-      ? async (input) => {
-          input.signal.throwIfAborted();
-          const out = await generateApi.text(
-            {
-              model: input.model,
-              prompt: input.prompt,
-            },
-            { signal: input.signal },
-          );
-          return typeof out === "string" ? out : (out?.text ?? "");
-        }
-      : sessionApi?.generate
+    generateText:
+      bounded?.text || session?.generate
         ? async (input) => {
-            // The lock arm carries no model: the call inherits the session
-            // model the runtime resolved for evidence, so input.model stays
-            // evidence-only and never rides the wire.
             input.signal.throwIfAborted();
-            const out = await sessionApi.generate?.(
-              { sessionID: input.sessionID, prompt: input.prompt },
-              { signal: input.signal },
-            );
+            const options = { signal: input.signal };
+            let out: { text?: string } | string;
+            let match = !!forModel(entries, input.model);
+            // A model switch before compaction can invalidate the context
+            // snapshot. Do not opt a different model into full history.
+            if (!locked && match && session?.get) {
+              try {
+                const row = await session.get({ sessionID: input.sessionID });
+                const live = sessionModelFromRow(row);
+                if (live)
+                  match =
+                    live.providerID === input.model.providerID &&
+                    live.id === input.model.id;
+              } catch {
+                match = false;
+              }
+              input.signal.throwIfAborted();
+            }
+            if (locked || match) {
+              if (!session?.generate)
+                throw new Error(
+                  "session.generate unavailable for capture sampling",
+                );
+              out = await session.generate(
+                { sessionID: input.sessionID, prompt: input.prompt },
+                options,
+              );
+            } else {
+              if (!bounded?.text)
+                throw new Error(
+                  "generate.text unavailable for bounded capture",
+                );
+              out = await bounded.text(
+                { model: input.model, prompt: input.prompt },
+                options,
+              );
+            }
             return typeof out === "string" ? out : (out?.text ?? "");
           }
         : undefined,

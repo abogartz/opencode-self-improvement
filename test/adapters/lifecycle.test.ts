@@ -1,5 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
+import { createOpenCodeMemoryHost } from "../../src/adapters/opencode/memory-host.ts";
 import { createOpenCodeLifecycle } from "../../src/adapters/opencode/lifecycle.ts";
+import { mergeSampling } from "../../src/adapters/opencode/capture-options.ts";
 import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import type { PluginCtx } from "../../src/adapters/opencode/context.ts";
 
@@ -376,6 +378,277 @@ test("the http.request rewrite hook registers only with the knob, and disposes w
   expect(on.disposed).toContain("http.request");
 });
 
+test("per-model fields use the host ref, preserve siblings and yield to the global lock", async () => {
+  const f = fixture({
+    ...LOCK,
+    captureOptions: {
+      "router/vendor/m": {
+        temperature: 0.9,
+        reasoning_effort: "high",
+        custom: { key: false },
+      },
+      "google/m": {
+        "generationConfig.thinkingConfig.thinkingBudget": 0,
+        "generationConfig.temperature": 0.8,
+      },
+    },
+  });
+  const registration = await createOpenCodeLifecycle(f.ctx).register(
+    handlers(),
+  );
+  const hook = f.hooks.get("http.request")!;
+  async function send(providerID: string, id: string) {
+    const event = {
+      kind: "generate",
+      model: { providerID, id },
+      request: new Request(URL, {
+        method: "POST",
+        body: JSON.stringify({
+          model: "wire-alias",
+          ...(providerID === "google"
+            ? {
+                contents: [],
+                generationConfig: {
+                  topP: 0.5,
+                  thinkingConfig: {
+                    thinkingBudget: 512,
+                    includeThoughts: true,
+                  },
+                },
+              }
+            : {}),
+        }),
+      }),
+    };
+    await hook(event);
+    return event.request.json();
+  }
+  const [router, google, miss] = await Promise.all([
+    send("router", "vendor/m"),
+    send("google", "m"),
+    send("router", "m"),
+  ]);
+  expect(router).toMatchObject({
+    model: "wire-alias",
+    temperature: 0,
+    reasoning_effort: "none",
+    custom: { key: false },
+  });
+  expect(google).toEqual({
+    model: "wire-alias",
+    contents: [],
+    generationConfig: {
+      temperature: 0,
+      topP: 0.5,
+      thinkingConfig: { thinkingBudget: 0, includeThoughts: true },
+    },
+  });
+  expect(miss.custom).toBeUndefined();
+  expect(miss.temperature).toBe(0);
+  expect(miss.generationConfig).toBeUndefined();
+  await registration.dispose();
+});
+
+test("locked provider requests use the existing dialect and protect signed bytes", async () => {
+  const f = fixture({
+    ...LOCK,
+    captureOptions: {
+      "p/g": { "generationConfig.thinkingConfig.thinkingBudget": 0 },
+      "p/r": { reasoning: { effort: "high" } },
+    },
+  });
+  const registration = await createOpenCodeLifecycle(f.ctx).register(
+    handlers(),
+  );
+  const hook = f.hooks.get("http.request")!;
+  async function send(
+    id: string,
+    body: unknown,
+    authorization = "Bearer test",
+  ) {
+    const request = new Request(URL, {
+      method: "POST",
+      headers: { authorization },
+      body: JSON.stringify(body),
+    });
+    const event = { kind: "generate", model: { providerID: "p", id }, request };
+    await hook(event);
+    return event.request;
+  }
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    for (let i = 0; i < 2; i++) {
+      const signed = await send(
+        "g",
+        { prompt: "original" },
+        "AWS4-HMAC-SHA256 Credential=private",
+      );
+      expect(await signed.json()).toEqual({ prompt: "original" });
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
+    const gemini = await send("g", {
+      contents: [],
+      generationConfig: { temperature: 0.7 },
+    });
+    expect(await gemini.json()).toEqual({
+      contents: [],
+      generationConfig: {
+        temperature: 0,
+        thinkingConfig: { thinkingBudget: 0 },
+      },
+    });
+    const response = await send("r", {
+      input: [],
+      reasoning: { summary: "auto" },
+    });
+    expect(await response.json()).toEqual({
+      input: [],
+      reasoning: { summary: "auto", effort: "none" },
+      temperature: 0,
+    });
+    expect(
+      await (
+        await send("g", {
+          contents: [],
+          generationConfig: { thinkingConfig: { thinkingLevel: "LOW" } },
+        })
+      ).json(),
+    ).toEqual({
+      contents: [],
+      generationConfig: {
+        temperature: 0,
+        thinkingConfig: { thinkingLevel: "LOW" },
+      },
+    });
+    expect(
+      await (
+        await send("other", { messages: [], enable_thinking: true })
+      ).json(),
+    ).toEqual({
+      messages: [],
+      temperature: 0,
+      enable_thinking: false,
+    });
+    expect(
+      await (
+        await send("other", {
+          messages: [],
+          thinking: { type: "enabled", budget_tokens: 512 },
+        })
+      ).json(),
+    ).toEqual({
+      messages: [],
+      temperature: 0,
+      thinking: { type: "disabled" },
+    });
+  } finally {
+    warn.mockRestore();
+    await registration.dispose();
+  }
+});
+
+test("provider settings preserve siblings without mixing exclusive controls", () => {
+  const lock = { reasoning_effort: "low" };
+  expect(
+    mergeSampling(
+      { reasoning: { effort: "high", exclude: true } },
+      { reasoning: { max_tokens: 100 } },
+    ),
+  ).toEqual({ reasoning: { max_tokens: 100, exclude: true } });
+  expect(
+    mergeSampling(
+      { reasoning: { max_tokens: 100, enabled: true } },
+      undefined,
+      lock,
+    ),
+  ).toEqual({ reasoning: { enabled: true, effort: "low" } });
+  for (const body of [
+    { enable_thinking: true },
+    { thinking: { type: "enabled" } },
+  ])
+    expect(mergeSampling(body, undefined, lock)).toEqual({ ...body, ...lock });
+  const anthropic = { thinking: { type: "disabled" } };
+  expect(mergeSampling(anthropic, undefined, lock, true)).toEqual(anthropic);
+  const gemini = {
+    generationConfig: {
+      thinkingConfig: { thinkingBudget: 512, includeThoughts: true },
+    },
+  };
+  expect(
+    mergeSampling(gemini, {
+      "generationConfig.thinkingConfig.thinkingLevel": "LOW",
+    }),
+  ).toEqual({
+    generationConfig: {
+      thinkingConfig: { thinkingLevel: "LOW", includeThoughts: true },
+    },
+  });
+});
+
+test("malformed options warn once, leaving valid entries scoped to matching generate requests", async () => {
+  const f = fixture({
+    captureOptions: {
+      bare: { temperature: 0 },
+      "p/invalid": [],
+      "p/empty": {},
+      "p/m": {
+        "other.path": 1,
+        "generationConfig.thinkingConfig.__proto__.bad": true,
+        messages: [],
+        instructions: "replace",
+        previous_response_id: "other",
+        models: ["other"],
+        tool_config: {},
+        system_instruction: "replace",
+        functions: [],
+        cachedContent: "replace",
+        generation_config: {},
+        model: "other",
+        top_p: 0.3,
+        "generationConfig.thinkingConfig.thinkingBudget": 0,
+      },
+    },
+  });
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const registration = await createOpenCodeLifecycle(f.ctx).register(
+      handlers(),
+    );
+    const hook = f.hooks.get("http.request")!;
+    const model = { providerID: "p", id: "m" };
+    const request = new Request(URL, {
+      method: "POST",
+      body: JSON.stringify({ model: "m", messages: ["original"] }),
+    });
+    for (const props of [
+      { kind: "primary", model },
+      { kind: "title", model },
+      { kind: "compaction", model },
+      { kind: "generate" },
+      { kind: "generate", model: { ...model, id: "empty" } },
+    ]) {
+      const event = { ...props, request };
+      await hook(event);
+      expect(event.request).toBe(request);
+    }
+    const event = { kind: "generate", model, request };
+    await hook(event);
+    expect(await event.request.json()).toEqual({
+      model: "m",
+      messages: ["original"],
+      top_p: 0.3,
+      generationConfig: { thinkingConfig: { thinkingBudget: 0 } },
+    });
+    expect(
+      warn.mock.calls.filter(([msg]) => String(msg).includes("captureOptions")),
+    ).toHaveLength(1);
+    await registration.dispose();
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 test("the rewrite swaps generate requests for a rebuilt Request carrying the lock", async () => {
   const f = fixture(LOCK);
   const registration = await createOpenCodeLifecycle(f.ctx).register(
@@ -549,6 +822,40 @@ test("a failing http.request registration warns and keeps plugin setup alive", a
         String(message).includes("generate sampling rewrite is off"),
       ),
     ).toHaveLength(1);
+    await registration.dispose();
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("a failed wire hook leaves a matching per-model capture bounded", async () => {
+  const { ctx } = fixture({ captureOptions: { "p/m": { top_p: 0.3 } } });
+  ctx.session = {
+    async hook(name) {
+      if (name === "http.request") throw new Error("unknown hook");
+    },
+    async generate() {
+      return "session";
+    },
+  };
+  ctx.generate = {
+    async text() {
+      return "bounded";
+    },
+  };
+  const host = createOpenCodeMemoryHost(ctx);
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const registration = await host.lifecycle.register(handlers());
+    expect(
+      await host.capture.generateText!({
+        sessionID: "s",
+        model: { providerID: "p", id: "m" },
+        prompt: "mine",
+        signal: new AbortController().signal,
+      }),
+    ).toBe("bounded");
+    expect(warn).toHaveBeenCalledTimes(1);
     await registration.dispose();
   } finally {
     warn.mockRestore();

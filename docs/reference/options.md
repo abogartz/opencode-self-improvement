@@ -24,7 +24,8 @@ Set them in the object form of the plugin entry in `opencode.json(c)`:
 | `notifyBlocked` | `true` | Terminal (TUI) only: toast when a write gate blocks a write. Blocks are always in `memory_evidence` either way. |
 | `autoCapture` | `true` | Master switch for auto-capture. On, so a plain install mines turn ends and compactions. Set `false` for no capture model call at all. |
 | `captureModel` | inherits | `"provider/id"` model used for auto-capture. Unset means the model the session is using, else the host default. If the inherited model refuses the call — quota exhausted, auth failure, or model unavailable — capture records the refusal under its own reason, stops attempting for that session, and `memory_status` says so in plain words; attempts resume when the session switches to a different model. A rate limit instead retries after a backoff window and never suspends. Nothing ever replaces an explicitly configured model: an explicit value that is not `provider/id` disables capture with a startup warning rather than substituting a model. See `generateOverrides` for locking the capture call's sampling on the unset route. |
-| `generateOverrides` | unset | Locks the sampling of the capture call when `captureModel` is unset. That call normally rides the host's `generate.text` and carries only the bounded extraction prompt; setting the lock pulls it onto the session's own `session.generate` so a session `http.request` hook can see it, and that call carries the session's context — system prompt, history, tool definitions — as the cost of that visibility. Set `generateOverrides.options` with `temperature` (a finite number, e.g. `0`) and/or `reasoning_effort` (a string; `"none"` for no thinking), and the plugin rewrites every generate request the session is about to send — after it is built, so the model config cannot win — with those values. The scope is every generate request: `kind` is the only discriminator the host gives, so your own chat turns, titles, and compaction keep their sampling, but other plugins' generation calls get the lock too — a plugin that generates through the session has its sampling rewritten as well, by design. Only these two field names survive the host's protocol lowering, so other fields in `options` are ignored. Both are Chat Completions-style top-level fields, so the lock reaches providers that read sampling at the top level of the request; a provider that nests its generation settings — Gemini keeps them under `generationConfig.thinkingConfig` — is not reached and its thinking budget stays in place, so provider-specific handling is a follow-up. There is no provider scope: the capture call inherits the session's model, so filtering by provider would skip the lock on every provider the session does not name. A `generateOverrides` — or an `options` inside it — that is not an object warns at startup and leaves the rewrite off. The same happens when `options` carries neither `temperature` nor `reasoning_effort`: a lock with nothing to merge costs nothing, so the bounded route stays. Either way, the capture route itself is unaffected. |
+| `generateOverrides` | unset | Lock `options.temperature` (finite number) and/or `options.reasoning_effort` (string) on session generation requests. These are top-level Chat Completions fields. Other keys are ignored. A malformed lock or one with no usable fields warns once and stays off. See [per-model capture sampling](#per-model-capture-sampling) for scope and context costs. |
+| `captureOptions` | unset | Raw sampling settings keyed by exact `provider/id`. See [per-model capture sampling](#per-model-capture-sampling) for precedence, provider paths and when this sends session history. |
 | `captureRequestTimeoutMs` | `60000` | Positive integer deadline for a capture request, including host reads and generation. Aborts the provider request on expiry; independent of disposal. Local writes are awaited after an answer. Finite host grants may refuse requests that do not fit. |
 | `captureMax` | `3` | Maximum candidates proposed per capture pass. |
 | `captureOnCompact` | `true` | When auto-capture is armed, also mine the transcript at compaction, before the summarizer replaces it. Its 5-minute cooldown is separate from the turn-end one, so the two triggers' hit-rates stay measurable. Setting it while `autoCapture` is `false` does nothing and reports `switch_mismatch` on the `plugin_load` line. |
@@ -35,6 +36,62 @@ Set them in the object form of the plugin entry in `opencode.json(c)`:
 | `captureSeatLimit` | `1` | How many capture passes may hold one seat — the ONE seat of the whole opencode install — at the same time, counted across every process sharing the store. The seat key is a constant, not derived from a model or a provider: the gate database lives under the store root, so every session and every capture model in that store competes for the same single seat, and a dual-model session never uses more than one concurrent capture pass. `1` (the default) serializes concurrent passes, so stacked sessions queue behind each other instead of stacking calls on the provider. `0` is the opt-out: unlimited, today's behavior. A pass that cannot get a slot waits for its own admission budget — half of `captureRequestTimeoutMs` — and then defers: the session's window is kept and the pass runs on a later trigger, so no work is lost; the cooldown is not refunded. A claim left by a process that died mid-call expires after the request timeout plus a margin, so a crash never wedges the seat. If the gate mechanism itself fails, the pass proceeds ungated, and the evidence log names `gate_unavailable`. A value that is not a non-negative integer — a boolean, a word, a fraction, a negative number — turns the gate off (unlimited) with a startup warning rather than guessing a value. |
 | `pullOutputChars` | `512` | How many characters of a tool's own **output** join the contextual pull's query, after its arguments. `0` searches the arguments only. This is how a fact keyed to something the model only just discovered — an error string, a symbol in a file body — can reach a seat that never calls `memory_recall`. A value that is not a non-negative number falls back to `512` and says so on the console. See the measurement below. |
 | `pullTools` | `["grep", "glob", "read"]` | Which tool results may carry a pull at all. `[]` — an empty list, typed on purpose — turns the channel off: no tool result carries a pull. A value that is not a list, or a list holding no tool name, is read as a typo and falls back to the default rather than to no pull, with a console warning either way. |
+
+### Per-model capture sampling
+
+Set `captureOptions` alongside `generateOverrides` in the plugin options.
+
+```json
+{
+  "captureOptions": {
+    "google/gemini-2.5-flash": {
+      "generationConfig.thinkingConfig.thinkingBudget": 0
+    },
+    "router/vendor/model": { "top_p": 0.8, "temperature": 0.4 }
+  },
+  "generateOverrides": { "options": { "temperature": 0 } }
+}
+```
+
+OpenCode implements this option. Standalone adapters can adopt the same
+contract. Look up the exact resolved `provider/id` on each capture pass.
+The first slash separates the provider from the model ID. Values are raw
+provider settings, separate from the host-neutral temperature and thinking
+options. The adapter applies what its host can express. **Merge order**
+is the provider request, then the matching entry, then the fields locked by
+`generateOverrides.options`. In the example the router gets `top_p: 0.8`
+and `temperature: 0`. A Gemini token budget is a separate field from
+`reasoning_effort`. Set the budget explicitly for a model that supports it.
+
+OpenCode writes plain keys at the top level. For Gemini, use
+`generationConfig.<field>` or `generationConfig.thinkingConfig.<field>`.
+Only the named leaves change, preserving siblings such as `includeThoughts`.
+The temperature lock writes `generationConfig.temperature` even when the
+entry sets only a budget. Gemini receives neither top-level lock field.
+A thinking level already selected by the provider takes priority over a
+token budget. On Responses and OpenRouter requests with nested reasoning,
+the effort lock updates the nested control.
+Use sampling fields only. Unsupported dotted paths and attempts to replace
+request structure such as messages, tools or the model are ignored.
+Malformed entries produce one startup warning. The provider validates values.
+If HTTP hook registration fails, OpenCode warns and disables the per-model settings.
+AWS-signed requests keep their original body because the signature already
+covers it. The hook warns once and skips both rewrites. The signature is
+visible only after route selection, so these calls can still carry session context.
+
+With `captureModel` unset, a nonempty match **or** a valid global lock
+opts capture into `session.generate`. This sends the session system prompt,
+history and tool definitions along with the extraction prompt. Otherwise
+capture sends only the bounded extraction prompt through `generate.text`.
+An explicit `captureModel` always uses that bounded route and bypasses both
+overrides.
+Without a global lock, if the session reports a different model before
+generation, capture keeps the original resolved model on the bounded route.
+
+OpenCode's HTTP hook sees the request kind and model, but cannot identify
+the calling plugin. The global lock applies to all session generation calls.
+The per-model settings apply to matching generation calls, including other
+plugins' calls. Primary turns, titles and compaction keep their own settings.
 
 ### What the contextual pull searches, and what it costs
 

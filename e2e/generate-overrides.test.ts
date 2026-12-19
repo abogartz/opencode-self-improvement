@@ -1,4 +1,4 @@
-// BDD: the generateOverrides route and wire rewrite as a user of the REAL
+// BDD: the capture sampling route and wire rewrite as a user of the REAL
 // host experiences it.
 //
 // Why this file exists. The adapter unit tests pin the route arms and the
@@ -6,7 +6,7 @@
 // things the mechanism exists for: the capture call leaves the wire with the
 // locked sampling when the knob is set, the blast radius stops at generate
 // (a primary turn in the same session keeps its own sampling), and with the
-// knob OFF the capture call stays the bounded extraction request — no
+// knobs OFF the capture call stays the bounded extraction request — no
 // session pipeline, no out-of-window text.
 //
 // The observation is the wire itself: the fake provider logs every request
@@ -42,6 +42,7 @@ import {
   startFake,
   turn,
 } from "./support/harness.ts";
+import { startServer } from "./support/server.ts";
 
 let fake: Fake;
 const guests: Guest[] = [];
@@ -125,10 +126,14 @@ function evidenceLines(g: Guest): string[] {
  * retries. The request log is per-episode (turn() resets it), so what
  * remains after the successful attempt is exactly that attempt's wire.
  */
-async function driveUntilCapturePass(g: Guest, prompt: string): Promise<void> {
+async function driveUntilCapturePass(
+  g: Guest,
+  prompt: string,
+  server?: string,
+): Promise<void> {
   let ev: string[] = [];
   for (let attempt = 1; attempt <= 4; attempt++) {
-    const run = await turn(fake, g, prompt);
+    const run = await turn(fake, g, prompt, undefined, server);
     expect(loadFailure(run)).toBeUndefined();
     for (let i = 0; i < 40; i++) {
       ev = evidenceLines(g);
@@ -178,6 +183,87 @@ describe("generateOverrides route and wire rewrite on the real host", () => {
     expect(primary.temperature).not.toBe(0);
     expect(primary.reasoning_effort).not.toBe("none");
   });
+
+  for (const locked of [false, true])
+    test(`Scenario: Gemini capture budget with temperature lock ${locked}`, async () => {
+      const requests: any[] = [];
+      const isCapture = (b: any) =>
+        JSON.stringify(b.contents.at(-1)).includes(CAPTURE_LINE);
+      // Exercise the Google SDK's actual payload against a local SSE endpoint.
+      const google = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(req) {
+          const body = await req.json();
+          requests.push(body);
+          const chunk = {
+            candidates: [
+              {
+                index: 0,
+                content: {
+                  role: "model",
+                  parts: [
+                    {
+                      text: isCapture(body)
+                        ? "[]"
+                        : "Noted: staging freezes lift Thursdays, prod never does.",
+                    },
+                  ],
+                },
+                finishReason: "STOP",
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 100,
+              candidatesTokenCount: 1,
+              totalTokenCount: 101,
+            },
+          };
+          return new Response(`data: ${JSON.stringify(chunk)}\n\n`, {
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        },
+      });
+      try {
+        const g = govGuest({
+          captureOptions: {
+            "fake/scripted": {
+              "generationConfig.thinkingConfig.thinkingBudget": 0,
+            },
+          },
+          ...(locked ? LOCK : {}),
+        });
+        const path = join(g.projDir, "opencode.json");
+        const config = JSON.parse(readFileSync(path, "utf8"));
+        const provider = config.provider.fake;
+        provider.npm = "@ai-sdk/google";
+        provider.options.baseURL = `http://127.0.0.1:${google.port}/v1beta`;
+        const thinkingConfig = { thinkingBudget: 512, includeThoughts: true };
+        provider.models.scripted.options = { thinkingConfig };
+        writeFileSync(path, JSON.stringify(config));
+        // Keep the host alive through capture. A standalone CLI can exit
+        // before dispatching the request on Windows.
+        const server = await startServer(g);
+        try {
+          await driveUntilCapturePass(g, PROMPT, server.url);
+        } finally {
+          await server.stop();
+        }
+
+        const capture = requests.find(isCapture);
+        expect(capture).not.toHaveProperty("temperature");
+        expect(capture).not.toHaveProperty("reasoning_effort");
+        if (locked) expect(capture.generationConfig.temperature).toBe(0);
+        expect(capture.generationConfig.thinkingConfig).toEqual({
+          ...thinkingConfig,
+          thinkingBudget: 0,
+        });
+        const primary = requests.find((b) => b.tools?.length && !isCapture(b));
+        expect(primary.generationConfig.thinkingConfig).toEqual(thinkingConfig);
+      } finally {
+        google.stop(true);
+      }
+    });
 
   test("Scenario: with the knob off the capture request stays bounded and drops out-of-window text", async () => {
     const g = govGuest({});

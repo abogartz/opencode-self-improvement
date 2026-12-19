@@ -24,9 +24,9 @@ export interface PluginCtx {
   };
   session?: {
     // "http.request" carries the wire request a session is about to send
-    // (`{ kind, request: Request }` — a Fetch Request whose .body is a
-    // one-shot stream); the lifecycle registers it only for the
-    // generateOverrides knob. The shape is pinned by the adapter tests,
+    // (`{ kind, model, request: Request }` — a Fetch Request whose .body is a
+    // one-shot stream); the lifecycle registers it only for
+    // generateOverrides or captureOptions. The shape is pinned by the adapter tests,
     // not by the SDK: the installed @opencode/plugin is type-only here.
     hook: (
       name: "context" | "prompt" | "compaction" | "http.request",

@@ -137,15 +137,8 @@ test("generation offers cancellation to a supporting host and refuses an already
   expect(calls).toBe(1);
 });
 
-// The three arms of the capture route. The lock is the only thing that
-// pulls the route onto the session's own session.generate — the arm a
-// session http.request hook can see; an absent or malformed knob stays on
-// the bounded generate.text arm (the base route), because a knob that
-// cannot lock must not buy the session pipeline's context. The arm is
-// chosen by the knob, not by feature detection: each side is undefined when
-// the OTHER arm's function is the only one present, so the heartbeat names
-// the arm that will actually run and a host missing it fails closed.
-
+// When only the global lock is configured the route is fixed at setup.
+// Per-model settings can select a different route on every pass.
 const LOCK_OPTIONS = {
   generateOverrides: { options: { temperature: 0, reasoning_effort: "none" } },
 };
@@ -213,6 +206,61 @@ test("unset without a lock rides the bounded generate.text with the resolved mod
     signal: new AbortController().signal,
   };
   expect(await host.generateText!(input)).toBe("[]");
+});
+
+test("only a nonempty exact match opts that pass into session context, and pins stay bounded", async () => {
+  const ctx: PluginCtx = {
+    options: {
+      captureOptions: {
+        "p/vendor/m": { top_p: 0.4 },
+        "p/empty": {},
+      },
+    },
+    session: {
+      async hook() {},
+      async generate() {
+        return { text: "session" };
+      },
+    },
+    generate: {
+      async text({ model }) {
+        return model.id;
+      },
+    },
+  };
+  const host = createOpenCodeCapture(ctx);
+  const input = {
+    sessionID: "s",
+    prompt: "extract",
+    signal: new AbortController().signal,
+    model: { providerID: "p", id: "vendor/m" },
+  };
+  expect(await host.generateText!(input)).toBe("session");
+  const switched = { model: { providerID: "p", id: "new" } };
+  for (const row of [switched, { data: switched }]) {
+    const changed = createOpenCodeCapture({
+      ...ctx,
+      session: {
+        ...ctx.session!,
+        async get() {
+          return row;
+        },
+      },
+    });
+    expect(await changed.generateText!(input)).toBe("vendor/m");
+  }
+  for (const model of [
+    { providerID: "q", id: "vendor/m" },
+    { providerID: "p", id: "m" },
+    { providerID: "p", id: "empty" },
+  ]) {
+    expect(await host.generateText!({ ...input, model })).toBe(model.id);
+  }
+  const pinned = createOpenCodeCapture({
+    ...ctx,
+    options: { ...ctx.options, ...LOCK_OPTIONS, captureModel: "p/vendor/m" },
+  });
+  expect(await pinned.generateText!(input)).toBe("vendor/m");
 });
 
 test("a malformed knob takes the bounded arm, not session.generate", async () => {

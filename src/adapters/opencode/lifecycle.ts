@@ -1,4 +1,9 @@
 import type { MemoryLifecycleHost } from "opencode-self-improvement/host";
+import {
+  forModel,
+  mergeSampling,
+  parseCaptureOptions,
+} from "./capture-options.ts";
 import type { PluginCtx } from "./context.ts";
 import {
   observedToolResults,
@@ -29,7 +34,10 @@ function modelRef(model: any) {
 }
 
 /** OpenCode owns payload translation, mutable delivery surfaces and subscriptions. */
-export function createOpenCodeLifecycle(ctx: PluginCtx): MemoryLifecycleHost {
+export function createOpenCodeLifecycle(
+  ctx: PluginCtx,
+  entries = parseCaptureOptions(ctx.options),
+): MemoryLifecycleHost {
   return {
     async register(handlers) {
       const controller = new AbortController();
@@ -115,34 +123,41 @@ export function createOpenCodeLifecycle(ctx: PluginCtx): MemoryLifecycleHost {
         await registration.dispose();
         throw error;
       }
-      // The rewrite knob is optional by construction: a registration
-      // failure — a host that does not know the http.request hook name —
-      // must not take plugin setup down for everyone who set it. Warn and
-      // continue: capture still rides its route, just without the wire
-      // rewrite, which is the knob's absence made visible. This sits after
-      // the fatal block above on purpose: it joins the dispose ledger but
-      // never triggers the dispose-and-rethrow.
-      // The policy parse is core's (the same one configureAutoCapture
-      // evaluates and warns about once at setup — no copy, no drift): a
-      // non-lock knob simply registers no rewrite hook here, and the
-      // capture route stays bounded.
+      // An older host may lack this optional hook. Keep the other hooks
+      // alive and leave per-model captures bounded if registration fails.
       const parsed = parseGenerateSampling(ctx.options);
-      if (parsed.kind === "lock") {
-        const sampling = parsed.sampling;
+      const sampling = parsed.kind === "lock" ? parsed.sampling : undefined;
+      if (sampling || entries.size) {
+        let warnedSigned = false;
         try {
           keep(
             await ctx.session?.hook("http.request", async (raw: any) => {
               if (controller.signal.aborted) return;
-              // The kind is the whole blast radius: only generation
-              // requests are rewritten. Primary turns, titles, and
-              // compactions keep their sampling — the discriminator the
-              // e2e wire log has to prove before merge.
               if (raw?.kind !== "generate") return;
+              // Use the host ref on this request. A wire model name may be
+              // an alias, and concurrent sessions can use different models.
+              const vars = forModel(entries, modelRef(raw.model));
+              if (!sampling && !vars) return;
               // The host hands a Fetch Request: .body is a one-shot
               // ReadableStream that cannot be mutated in place, so the
               // body is read through a clone — reading the original would
               // starve the request the host is about to send.
               if (!raw?.request?.body) return;
+              const headers = new Headers(raw.request.headers);
+              // Bedrock signs the serialized body before this hook runs.
+              if (
+                /^AWS4-(HMAC-SHA256|ECDSA-P256-SHA256)\s/i.test(
+                  headers.get("authorization") ?? "",
+                )
+              ) {
+                if (!warnedSigned) {
+                  warnedSigned = true;
+                  console.warn(
+                    "[opencode-self-improvement] capture sampling skipped for AWS-signed requests.",
+                  );
+                }
+                return;
+              }
               let body: unknown;
               try {
                 body = await raw.request.clone().json();
@@ -151,22 +166,28 @@ export function createOpenCodeLifecycle(ctx: PluginCtx): MemoryLifecycleHost {
               }
               if (!body || typeof body !== "object" || Array.isArray(body))
                 return;
-              const patched = {
-                ...(body as Record<string, unknown>),
-                ...sampling,
-              };
+              const patched = mergeSampling(
+                body as Record<string, unknown>,
+                vars,
+                sampling,
+                headers.has("anthropic-version") ||
+                  /\/messages\/?$/.test(new URL(raw.request.url).pathname),
+              );
               // Replace the request wholesale: the rebuilt copy is what
               // goes on the wire, so model-config sampling loses.
+              headers.delete("content-length");
               raw.request = new Request(raw.request.url, {
                 method: raw.request.method,
-                headers: raw.request.headers,
+                headers,
+                signal: raw.request.signal,
                 body: JSON.stringify(patched),
               });
             }),
           );
         } catch (error) {
+          entries.clear();
           console.warn(
-            `[opencode-self-improvement] generateOverrides: http.request hook registration failed, the generate sampling rewrite is off: ${error instanceof Error ? error.message : String(error)}`,
+            `[opencode-self-improvement] generateOverrides/captureOptions: http.request hook registration failed, the generate sampling rewrite is off: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
       }
