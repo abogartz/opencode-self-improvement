@@ -26,7 +26,8 @@ import {
 import { modelRefTag } from "../../src/capture/session-model.ts";
 import { evidenceDir } from "../../src/core/config/paths.ts";
 import { parseLine } from "../../src/core/logfmt/format.ts";
-import { resetState, session } from "../../src/core/state.ts";
+import { SESSION_CAP } from "../../src/core/lru.ts";
+import { peekTurn, resetState, session } from "../../src/core/state.ts";
 import { dateStr } from "../../src/core/time.ts";
 import type { MemoryCaptureHost } from "../../src/host/capture.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
@@ -373,6 +374,61 @@ describe("legitimate hold", () => {
     expect(seat.starts.length).toBe(2);
     await capture.cleanup?.();
   });
+});
+
+describe("session eviction during a model call", () => {
+  for (const ending of ["completed", "host_cancelled"]) {
+    test(`the seat stays held until the pass ends (${ending})`, async () => {
+      const { seat, host } = fakeSeat();
+      const park = deferredPark();
+      seat.park = park.promise;
+      const controller = new AbortController();
+      const capture = arm(
+        { ...host, cancellation: controller.signal },
+        {
+          captureModel: "fake/seat",
+          captureEveryNTurns: 1,
+          captureSeatLimit: 1,
+        },
+      );
+      const probe = () =>
+        admitCaptureSeat({
+          seatKey: GLOBAL_SEAT_KEY,
+          limit: 1,
+          ttlMs: 5000,
+          waitBudgetMs: 0,
+        });
+      const sid = "ses-evicted";
+      session(sid).turnKey = "active";
+      const holder = fire(capture, sid);
+      try {
+        await waitFor(() => seat.starts.length === 1);
+        const claims = readClaims();
+        expect(claims).toHaveLength(1);
+        expect(peekTurn(sid)?.key).toBe("active");
+        for (let i = 0; i < SESSION_CAP; i++) session(`ses-churn-${i}`);
+        expect(peekTurn(sid)).toBeUndefined();
+
+        expect((await probe()).outcome).toBe("deferred");
+        expect(readClaims()).toEqual(claims);
+        expect(seat.ends).toHaveLength(0);
+
+        if (ending === "host_cancelled") controller.abort();
+        else park.release();
+        await holder;
+        expect(evidenceOf("auto_capture_finish")[0]?.reason).toBe(ending);
+        expect(readClaims()).toEqual([]);
+        if (ending === "host_cancelled") expect(seat.ends).toHaveLength(0);
+        const next = await probe();
+        expect(next.outcome).toBe("admitted");
+        if (next.outcome === "admitted") await releaseSeatClaim(next.claimId);
+        expect(claims[0]?.expires_at).toBeGreaterThan(Date.now());
+      } finally {
+        park.release();
+        await capture.cleanup?.();
+      }
+    });
+  }
 });
 
 describe("deferred-pass window", () => {
