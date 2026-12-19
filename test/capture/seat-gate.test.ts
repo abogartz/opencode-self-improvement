@@ -306,6 +306,45 @@ describe("seat gate key", () => {
 });
 
 describe("legitimate hold", () => {
+  test("a pass can start waiting and reach the model on the same trigger", async () => {
+    const { seat, host } = fakeSeat();
+    const capture = arm(host, {
+      captureModel: "fake/seat",
+      captureEveryNTurns: 1,
+      captureRequestTimeoutMs: 30_001,
+    });
+    const holder = await admitCaptureSeat({
+      seatKey: GLOBAL_SEAT_KEY,
+      limit: 1,
+      ttlMs: 60_000,
+      waitBudgetMs: 0,
+    });
+    if (holder.outcome !== "admitted") throw new Error("expected a free seat");
+
+    const pass = fire(capture, "ses-waiter");
+    try {
+      await waitFor(() => evidenceOf("auto_capture_deferred").length > 0);
+      const wait = evidenceOf("auto_capture_deferred")[0];
+      expect(String(wait?.wait_budget_ms)).toBe("15000");
+      expect(wait?.wait_ms).toBe(wait?.wait_budget_ms);
+      expect(seat.starts).toHaveLength(0);
+    } finally {
+      await releaseSeatClaim(holder.claimId);
+      await pass;
+      await capture.cleanup?.();
+    }
+
+    expect(seat.starts.map((s) => s.sid)).toEqual(["ses-waiter"]);
+    expect(
+      evidenceFields()
+        .filter((f) => f.sid === "ses-waiter")
+        .map((f) => f.ev)
+        .filter(
+          (ev) => ev === "auto_capture_deferred" || ev === "auto_capture_start",
+        ),
+    ).toEqual(["auto_capture_deferred", "auto_capture_start"]);
+  });
+
   test("a sibling is not admitted while a pass holds for the full request timeout", async () => {
     // The TTL rot guard: a legitimate holder may hold for the whole request
     // deadline, so the claim must outlive it. Timeout 2000 ms here: the
@@ -344,7 +383,8 @@ describe("legitimate hold", () => {
     );
     expect(deferred).toBeDefined();
     expect(String(deferred?.model)).toBe("fake/seat");
-    expect(String(deferred?.wait_ms)).toBe("1000");
+    expect(String(deferred?.wait_budget_ms)).toBe("1000");
+    expect(deferred?.wait_ms).toBe(deferred?.wait_budget_ms);
     expect(String(deferred?.holders)).toBe("1");
     expect(String(deferred?.trigger)).toBe("turn");
     // The holder is still in flight while the sibling waits.

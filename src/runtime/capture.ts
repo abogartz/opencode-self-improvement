@@ -830,6 +830,8 @@ export function configureAutoCapture(
                   session: sid,
                   trigger,
                   model: modelTag,
+                  wait_budget_ms: seatWaitBudgetMs,
+                  // Older log readers use wait_ms for the same budget.
                   wait_ms: seatWaitBudgetMs,
                   ...(holders !== undefined ? { holders } : {}),
                 },
