@@ -39,6 +39,8 @@ import { createSessionContext } from "../../src/identity/session-context.ts";
 import {
   configureAutoCapture,
   resetCaptureCooldowns,
+  resetCaptureRefusals,
+  resetTurnCadenceState,
 } from "../../src/runtime/capture.ts";
 import { captureHealth } from "../../src/status/metrics.ts";
 import { captureLines } from "../../src/status/report.ts";
@@ -77,6 +79,8 @@ beforeEach(() => {
   setRepoScope(null);
   resetState();
   resetCaptureCooldowns();
+  resetCaptureRefusals();
+  resetTurnCadenceState();
   resetCaptureCursors();
   resetSessionModels();
 });
@@ -91,6 +95,7 @@ afterEach(() => {
 interface Fixture {
   calls: Array<{ model: { providerID: string; id: string } }>;
   drive: (sid: string, turns: number) => Promise<void>;
+  compact: (sid: string) => Promise<void> | undefined;
   cleanup: () => Promise<void> | void;
 }
 
@@ -100,6 +105,7 @@ function fixture(
   // A preparation-phase reader override: the transcript-error row fails the
   // host's readTranscript once, before any provider call.
   read?: () => Promise<typeof transcript>,
+  guard = guarded,
 ): Fixture {
   const dir = join(root, "project");
   mkdirSync(dir, { recursive: true });
@@ -123,13 +129,14 @@ function fixture(
   const capture = configureAutoCapture(host, options, {
     instanceDir: dir,
     gateContext: identity.gateContext,
-    guarded,
+    guarded: guard,
   });
   // Message ids count across drive() calls: a repeated id is not fresh to
   // the session's accounting and would not schedule a pass.
   let receipts = 0;
   return {
     calls,
+    compact: (sid) => capture.onCompactCapture?.(sid, transcript),
     drive: async (sid, turns) => {
       // Engagement grounds settled writes at the gate; the session under
       // test must carry it, not a fixture name.
@@ -190,6 +197,78 @@ function statusLines(): string[] {
 // `escapes` marks a row whose verdict discards future attempts; every one
 // names a `control` row of the same shape that proves the relation moved
 // rather than died.
+function refusalPair(
+  id: string,
+  reason: "auth_failed" | "model_unavailable",
+  message: string,
+  nearMiss: string,
+) {
+  const control = `${id}-control`;
+  return [
+    { id, message, reason, escapes: true, control },
+    { id: control, message: nearMiss, reason: "capture_threw", escapes: false },
+  ] as const;
+}
+
+// Keep each classifier alternative isolated so a second keyword cannot
+// hide a missing match. The controls differ only in the decisive wording.
+const PROVIDER_CASES = [
+  ...refusalPair(
+    "unauthorized",
+    "auth_failed",
+    "401 Unauthorized",
+    "401 Request rejected",
+  ),
+  ...refusalPair(
+    "forbidden",
+    "auth_failed",
+    "403 Forbidden",
+    "403 Request rejected",
+  ),
+  ...refusalPair(
+    "invalid-api-key",
+    "auth_failed",
+    "400 Invalid API key",
+    "400 Invalid API version",
+  ),
+  ...refusalPair(
+    "invalid-key",
+    "auth_failed",
+    "400 Invalid key",
+    "400 Invalid parameter",
+  ),
+  ...refusalPair(
+    "authentication",
+    "auth_failed",
+    "Authentication failed",
+    "Validation failed",
+  ),
+  ...refusalPair(
+    "missing-model",
+    "model_unavailable",
+    "404 Model 'atlas' not found",
+    "404 Template 'atlas' not found",
+  ),
+  ...refusalPair(
+    "not-available",
+    "model_unavailable",
+    "Model 'atlas' not available",
+    "Model 'atlas' not ready",
+  ),
+  ...refusalPair(
+    "unavailable",
+    "model_unavailable",
+    "Model 'atlas' unavailable",
+    "Service 'atlas' unavailable",
+  ),
+  ...refusalPair(
+    "disabled",
+    "model_unavailable",
+    "Model 'atlas' disabled",
+    "Caching for 'atlas' disabled",
+  ),
+];
+
 const CASE_BANK = [
   { id: "ticket-shape-quota", escapes: true, control: "healthy-control" },
   { id: "healthy-control", escapes: false },
@@ -216,6 +295,7 @@ const CASE_BANK = [
     control: "healthy-control",
   },
   { id: "transcript-prep-error", escapes: false },
+  ...PROVIDER_CASES,
 ] as const;
 
 test("the case bank can say both things", () => {
@@ -474,6 +554,74 @@ test("a transcript-read failure never suspends the session's healthy model", asy
     expect(f.calls[0]?.model).toEqual(FREE_TIER);
     expect(refusalReasons()).toEqual(["capture_threw"]);
     expect(statusLines().join("\n")).not.toContain("capture is off");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// Retry past the five-minute rate-limit backoff so transient suppression
+// cannot pass for a permanent refusal.
+for (const row of PROVIDER_CASES) {
+  test(`${row.id} records ${row.reason}`, async () => {
+    const sid = `ses-refusal-${row.id}`;
+    const f = fixture({ captureEveryNTurns: 1 }, async () => {
+      throw new Error(row.message);
+    });
+    try {
+      recordSessionModel(sid, FREE_TIER);
+      await f.drive(sid, 1);
+      expect(refusalReasons()).toEqual([row.reason]);
+      setSystemTime(new Date(Date.now() + 6 * 60_000));
+      await f.drive(sid, 1);
+      expect(f.calls).toHaveLength(row.escapes ? 1 : 2);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test("compaction records the provider refusal before rethrowing to the guard", async () => {
+  const sid = "ses-refusal-compaction";
+  const refusal = new Error(QUOTA);
+  // The production guard swallows the error. Snapshot the evidence when
+  // the guard receives it, then let the test check the original error.
+  let atRethrow: Array<Record<string, unknown>> = [];
+  const observe: typeof guarded = async (_name, run) => {
+    try {
+      await run();
+    } catch (error) {
+      atRethrow = evidenceFields().filter(
+        (f) => f.ev === "auto_capture_refused",
+      );
+      throw error;
+    }
+  };
+  const f = fixture(
+    { captureOnCompact: true },
+    async () => {
+      throw refusal;
+    },
+    undefined,
+    observe,
+  );
+  try {
+    recordSessionModel(sid, FREE_TIER);
+    await expect(f.compact(sid)).rejects.toBe(refusal);
+    expect(atRethrow).toEqual([
+      expect.objectContaining({
+        session: sid,
+        trigger: "compaction",
+        reason: "quota_exhausted",
+      }),
+    ]);
+
+    // Once the compaction cooldown expires, the recorded refusal must
+    // still prevent another call on this model.
+    setSystemTime(new Date(Date.now() + 6 * 60_000));
+    const retry = f.compact(sid);
+    expect(retry).toBeDefined();
+    await retry;
+    expect(f.calls).toHaveLength(1);
   } finally {
     await f.cleanup();
   }
