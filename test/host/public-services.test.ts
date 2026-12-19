@@ -24,7 +24,7 @@ const store = withTempStore();
 test("public resources resolve configured storage and ship the exact command text", async () => {
   expect(memoryDirectory()).toBe(store.memoryDir);
   expect(memoryStatusPaths().root).toBe(store.memoryDir);
-  for (const name of ["repo-init", "memory-report"] as const)
+  for (const name of ["repo-init", "memory-report", "review-memories"] as const)
     expect(await readMemoryCommand(name)).toBe(
       await Bun.file(
         new URL(`../../command/${name}.md`, import.meta.url),
