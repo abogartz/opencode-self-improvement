@@ -68,7 +68,9 @@ directories are covered automatically.
   cooldowns, model selection, redaction, write gates and request deadlines.
   `setupMemory` may be called more than once per process - hosts treat this as
   normal; per-session capture state is process-wide, so N registrations do not
-  pay for N passes.
+  pay for N passes. If a host disposes and re-registers the plugin in the same
+  process, each session keeps its turn count and record of seen receipts until
+  the runtime evicts that session's cadence state.
 - **Usage:** distinguish cumulative versus incremental receipts and update the
   same message instead of double-counting streaming revisions. Unknown reasoning
   tokens remain unknown. Token receipts are not a billing ledger or delivery proof.

@@ -304,6 +304,53 @@ test("a synchronous throw from the trigger cannot end usage accounting", async (
 // identical model calls. The cadence state is module-level now, keyed by
 // session; freshness is the single dedupe point for bus delivery.
 describe("cadence state shared across registrations", () => {
+  const receipt = (messageID: string): SessionUsage => ({
+    sessionID: "writer",
+    messageID,
+    input: 100,
+    read: 10,
+    write: 20,
+    output: 30,
+  });
+
+  test("a fresh receipt at a second registration cannot start a concurrent pass", async () => {
+    const a = cadenceFixture(1);
+    const b = cadenceFixture(1);
+    try {
+      // Dispatch both before yielding so the first pass is still in flight.
+      const first = a.capture.onTurnCapture?.("writer", receipt("turn-1"));
+      const second = b.capture.onTurnCapture?.("writer", receipt("turn-2"));
+      await Promise.all([first, second]);
+      expect(a.calls).toHaveLength(1);
+      expect(b.calls).toHaveLength(0);
+    } finally {
+      await a.capture.cleanup?.();
+      await b.capture.cleanup?.();
+    }
+  });
+
+  test("re-registering after disposal keeps the count and ignores a replay", async () => {
+    // Two prior ticks matter: a replay alone cannot rebuild a lost count.
+    const a = cadenceFixture(3);
+    try {
+      await a.capture.onTurnCapture?.("writer", receipt("turn-1"));
+      await a.capture.onTurnCapture?.("writer", receipt("turn-2"));
+      expect(a.calls).toHaveLength(0);
+    } finally {
+      await a.capture.cleanup?.();
+    }
+
+    const b = cadenceFixture(3);
+    try {
+      await b.capture.onTurnCapture?.("writer", receipt("turn-2"));
+      expect(b.calls).toHaveLength(0);
+      await b.capture.onTurnCapture?.("writer", receipt("turn-3"));
+      expect(b.calls).toHaveLength(1);
+    } finally {
+      await b.capture.cleanup?.();
+    }
+  });
+
   test("one turn boundary, two live registrations, exactly ONE model call", async () => {
     const a = cadenceFixture(2);
     const b = cadenceFixture(2);
