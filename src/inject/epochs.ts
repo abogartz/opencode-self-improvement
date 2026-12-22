@@ -402,7 +402,7 @@ export function createInjectionEpochs({
     // selection-only bytes for the frozen-byte comparisons. The CONFLICT
     // telemetry signal is read off the selection, not the volatile tail.
     const facts = renderFacts(sid);
-    const block = facts.section
+    let block = facts.section
       ? coreBlock
         ? `${coreBlock}\n\n${facts.section}`
         : facts.section
@@ -411,6 +411,9 @@ export function createInjectionEpochs({
     // The relevance block is the prompt-dependent half; it is compared as its
     // own target below, so a store move and a prompt move stay separately
     // accounted even when both change the delivery.
+    if (process.env.OCSI_POC_FORCE_BLOCK === "1" && prompt.includes("POC_FORCE")) {
+      block += "\n\nPOC forced relevance byte";
+    }
     const prefix = parts.join("\u0000");
     // Ledger terms/identities belong to the stored rows, but coverage refs
     // must describe only the text the model actually received.
@@ -850,6 +853,7 @@ export function createInjectionEpochs({
   const deliver = async (
     sid: string | undefined,
     push: (text: string) => void,
+    includeKnowledge = true,
   ): Promise<void> => {
     const rows = await loadInjectionRows(sid);
     if (typeof sid === "string") await refreshEpoch(sid, rows);
@@ -870,7 +874,7 @@ export function createInjectionEpochs({
     // This epoch's relevance-ranked memory, also on the system channel —
     // the UI never renders system parts, unlike appended prompt text.
     const knowledge = ep?.block;
-    if (knowledge) push(knowledge);
+    if (includeKnowledge && knowledge) push(knowledge);
     // Count AT THE INJECTION DECISION so badge/panel numbers match exactly
     // what rode this request (a later abort still rode the bytes — known
     // and documented). Abstained = the epoch exists but its block is empty.
@@ -890,6 +894,11 @@ export function createInjectionEpochs({
       latestPrompt.set(sid, text);
       await refreshEpoch(sid);
     },
+    async resume(sid: string, text: string): Promise<void> {
+      if (latestPrompt.has(sid)) return;
+      latestPrompt.set(sid, text);
+      await refreshEpoch(sid);
+    },
     // Fix A (FINDINGS 2026-11-08 §4b): a guided row promoted AFTER a session
     // froze its bytes could never enter the hint lane — the bench's run 5
     // lost the lane to a capture that landed 9 minutes into pass 2, and the
@@ -903,6 +912,9 @@ export function createInjectionEpochs({
       return Promise.all([...epoch.keys()].map((sid) => refreshEpoch(sid)));
     },
     deliver,
+    relevance(sid: string | undefined): string {
+      return (typeof sid === "string" ? epoch.get(sid)?.block : undefined) ?? "";
+    },
     // The write gate's session lane hands the accepted fact here. Content is
     // keyed by its flattened text — the exact bytes the block renders — so an
     // identical re-send replaces in place (same position, same bytes, no new

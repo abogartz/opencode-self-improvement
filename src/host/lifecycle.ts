@@ -28,6 +28,14 @@ export interface ContextEvent {
   observedResults: readonly ObservedToolResult[];
   /** Absent when this host cannot accept system context. */
   appendSystem?: (text: string) => void;
+  /** POC: stored request messages, including read-only admission metadata. */
+  messages?: readonly any[];
+  /** POC: the request carries OCSI relevance in persisted message metadata. */
+  metadataTransport?: boolean;
+  /** POC: current relevance after this request's epoch refresh. */
+  relevance?: string;
+  /** POC: latest admitted user prompt, for rebuilding after a reload. */
+  promptText?: string;
 }
 
 export interface PromptEvent {

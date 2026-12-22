@@ -274,7 +274,11 @@ export async function registerHooks(
         // already bound firmly in production, so no host lookup belongs in
         // this hot path.
         if (typeof sid === "string") bindSessionProvisional(sid, instanceDir);
-        if (event.appendSystem) await sessions.deliver(sid, event.appendSystem);
+        if (event.metadataTransport && typeof sid === "string" && event.promptText)
+          await sessions.resume(sid, event.promptText);
+        if (event.appendSystem || event.metadataTransport)
+          await sessions.deliver(sid, event.appendSystem ?? (() => {}), !event.metadataTransport);
+        event.relevance = sessions.relevance(sid);
       });
     },
 
@@ -294,6 +298,7 @@ export async function registerHooks(
           await checkNewSession(sid);
           await bindSessionIdentity(sid);
           await sessions.prompt(sid, event.text);
+          event.setRelevance?.(sessions.relevance(sid));
         }
       }),
 

@@ -22,6 +22,98 @@ function appendSystem(event: any): ((text: string) => void) | undefined {
     : undefined;
 }
 
+const RELEVANCE_METADATA = "ocsiRelevance";
+const RELEVANCE_START = "<!-- ocsi-relevance-start -->";
+const RELEVANCE_END = "<!-- ocsi-relevance-end -->";
+
+function hasRelevanceMetadata(message: any): boolean {
+  return typeof message?.metadata?.[RELEVANCE_METADATA] === "string";
+}
+
+function metadataTransport(messages: any): boolean {
+  return Array.isArray(messages) && messages.some(hasRelevanceMetadata);
+}
+
+function relevancePart(part: any): boolean {
+  return (
+    part?.type === "text" &&
+    typeof part.text === "string" &&
+    part.text.startsWith(RELEVANCE_START) &&
+    part.text.endsWith(RELEVANCE_END)
+  );
+}
+
+function withoutRelevanceParts(message: any): any[] {
+  const content = Array.isArray(message?.content) ? [...message.content] : [];
+  while (content.length && relevancePart(content[content.length - 1])) content.pop();
+  return content;
+}
+
+function messageText(message: any): string {
+  return withoutRelevanceParts(message)
+    .map((part) => (typeof part?.text === "string" ? part.text : ""))
+    .join("\n");
+}
+
+function latestMetadataUser(messages: any): number {
+  if (!Array.isArray(messages)) return -1;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (messages[index]?.role === "user" && hasRelevanceMetadata(messages[index])) return index;
+  }
+  return -1;
+}
+
+function latestPromptText(messages: any): string | undefined {
+  const index = latestMetadataUser(messages);
+  return index < 0 ? undefined : messageText(messages[index]);
+}
+
+function injectMetadataRelevance(
+  messages: any,
+  current: string | undefined,
+  sessionID: string | undefined,
+  delivered: Map<string, string>,
+): void {
+  if (!Array.isArray(messages)) return;
+  // Context-hook edits are request-only. Remove only our own trailing update
+  // if a host retries the same hook, then rebuild it from the current epoch.
+  while (messages.length && messages[messages.length - 1]?.id === "ocsi-relevance-update") messages.pop();
+  const latest = latestMetadataUser(messages);
+  let latestInjected: string | undefined;
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    const admitted = message?.metadata?.[RELEVANCE_METADATA];
+    if (message?.role !== "user" || typeof admitted !== "string" || !Array.isArray(message?.content)) continue;
+    const key = typeof message.id === "string" ? `${sessionID ?? ""}:${message.id}` : undefined;
+    const previous = key ? delivered.get(key) : undefined;
+    const hasLaterMessage = messages.slice(index + 1).some((later) => later?.role === "user" || later?.role === "assistant" || later?.role === "tool");
+    // A new last user message has not been sent yet. It is safe to give it
+    // current relevance; rewriting an older message would break the prefix.
+    const pending = previous === undefined && !hasLaterMessage;
+    const relevance = pending && typeof current === "string" ? current : previous ?? admitted;
+    const content = withoutRelevanceParts(message);
+    content.push({ type: "text", text: `${RELEVANCE_START}\n${relevance}\n${RELEVANCE_END}` });
+    messages[index] = { ...message, content };
+    if (key) {
+      delivered.delete(key);
+      delivered.set(key, relevance);
+      if (delivered.size > 512) delivered.delete(delivered.keys().next().value as string);
+    }
+    if (index === latest) latestInjected = relevance;
+  }
+  // Do not rewrite an already-delivered user message: doing so breaks the
+  // previous request's prefix. An append-only update preserves that prefix
+  // and carries a relevance change discovered after prompt admission.
+  if (latest >= 0 && typeof current === "string" && current !== latestInjected) {
+    messages.push({
+      id: "ocsi-relevance-update",
+      role: "user",
+      metadata: {},
+      content: [{ type: "text", text: `<!-- ocsi-relevance-update-start -->\n${current}\n<!-- ocsi-relevance-update-end -->` }],
+    });
+  }
+}
+
 function modelRef(model: any) {
   const providerID = string(model?.providerID)?.trim();
   const id = string(model?.id)?.trim();
@@ -30,6 +122,7 @@ function modelRef(model: any) {
 
 /** OpenCode owns payload translation, mutable delivery surfaces and subscriptions. */
 export function createOpenCodeLifecycle(ctx: PluginCtx): MemoryLifecycleHost {
+  const deliveredRelevance = new Map<string, string>();
   return {
     async register(handlers) {
       const controller = new AbortController();
@@ -80,15 +173,20 @@ export function createOpenCodeLifecycle(ctx: PluginCtx): MemoryLifecycleHost {
           }),
         );
         keep(
-          await ctx.session?.hook("context", (raw: any) => {
+          await ctx.session?.hook("context", async (raw: any) => {
             if (controller.signal.aborted) return;
             const append = appendSystem(raw);
-            return handlers.context({
+            const event: any = {
               sessionID: string(raw?.sessionID),
               model: modelRef(raw?.model),
               observedResults: observedToolResults(raw?.messages),
               appendSystem: append,
-            });
+              messages: raw?.messages,
+              metadataTransport: metadataTransport(raw?.messages),
+              promptText: latestPromptText(raw?.messages),
+            };
+            await handlers.context(event);
+            injectMetadataRelevance(raw?.messages, event.relevance, event.sessionID, deliveredRelevance);
           }),
         );
         keep(
@@ -97,6 +195,9 @@ export function createOpenCodeLifecycle(ctx: PluginCtx): MemoryLifecycleHost {
             return handlers.prompt({
               sessionID: string(raw?.sessionID),
               text: string(raw?.prompt?.text) ?? "",
+              setRelevance: (text: string) => {
+                raw.metadata = { ...(raw.metadata ?? {}), [RELEVANCE_METADATA]: text };
+              },
             });
           }),
         );
