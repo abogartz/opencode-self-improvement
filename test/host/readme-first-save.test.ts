@@ -80,7 +80,7 @@ test("the README first save reaches the next session's prompt", async () => {
   }
 });
 
-test("a detected script can be missing from memory after a blocked write", async () => {
+test("the test command survives a preceding test:e2e in the same manifest", async () => {
   const plugin = await freshProject({
     "test:e2e": "bun test e2e",
     test: "bun test",
@@ -89,6 +89,35 @@ test("a detected script can be missing from memory after a blocked write", async
     const saved = await plugin.tools.memory_init.execute(
       {},
       { sessionID: "first-save", callID: "init" },
+    );
+    expect(saved.content).toContain(exactCommand);
+    expect(saved.content).toContain("written=2, collapsed=0, blocked=0");
+    const { injected, recalled } = await nextSession(plugin);
+    for (const text of [injected, recalled]) {
+      expect(text).toContain(exactCommand);
+      expect(text).toContain('"npm run test:e2e"');
+    }
+  } finally {
+    await plugin.cleanup();
+  }
+});
+
+test("a detected script can be missing from memory after a blocked write", async () => {
+  const plugin = await freshProject({ "test:e2e": "bun test e2e" });
+  try {
+    const sessionID = "first-save";
+    const initial = await plugin.tools.memory_init.execute(
+      {},
+      { sessionID, callID: "init" },
+    );
+    expect(initial.content).toContain("written=1, collapsed=0, blocked=0");
+    writeFileSync(
+      join(store.root, "orchard", "package.json"),
+      JSON.stringify({ scripts: { test: "bun test" } }),
+    );
+    const saved = await plugin.tools.memory_init.execute(
+      { force: true },
+      { sessionID, callID: "reinit" },
     );
     expect(saved.content).toContain(exactCommand);
     expect(saved.content).toContain("blocked=1");

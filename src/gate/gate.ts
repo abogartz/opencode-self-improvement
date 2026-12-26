@@ -133,6 +133,8 @@ export interface GateContext {
   // the GATE-4 ambiguity rule: it embeds no refs and has no completion-gate
   // evidence by construction, but is still evaluated by GATE-1/2/3.
   trusted?: boolean;
+  // Exact command rows derived from the same screened package.json as this write.
+  packageCommands?: ReadonlySet<string>;
   // ts of the row this write replaces, when the caller is an update. GATE-3
   // excludes it from rivalry: the update IS the sanctioned supersession, so it
   // must never be blocked as a conflict with the row it is about to supersede.
@@ -895,8 +897,25 @@ export async function runWriteGate(
   // the scan; the row an update replaces is never a contender.
   const floor = conflictProne ? CONFLICT_OVERLAP_FLOOR : OVERLAP_FLOOR;
   const contenders = !conflictProne ? live : canon ? [] : divergent;
+  // Shared wording can make distinct scripts look like rephrasings. Require
+  // both rows to match the current manifest, even on a forced re-run.
+  const packageCommands =
+    ctx.trusted &&
+    candidate.type === "pattern" &&
+    ctx.packageCommands?.has(candidate.content)
+      ? ctx.packageCommands
+      : undefined;
   let rival: { m: Memory; score: number } | undefined;
   for (const m of contenders) {
+    if (
+      packageCommands?.has(m.content) &&
+      m.content !== candidate.content &&
+      writeAt.ok &&
+      m.repo === (writeAt.scope?.key ?? "global") &&
+      m.tags?.includes("init") &&
+      m.tags.includes("package.json")
+    )
+      continue;
     const score = jaccard(tokens(candidate.content), tokens(m.content));
     if (score >= floor && (!rival || score > rival.score)) rival = { m, score };
   }

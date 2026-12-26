@@ -148,6 +148,11 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
   );
 
   const scripts = await detectScripts(root);
+  const commandText = (s: ScriptRecord) =>
+    `${scope} ${s.key} command: run "${s.cmd}" from the repo root (${s.source}).`;
+  const packageCommands = new Set(
+    scripts.filter((s) => s.source === "package.json").map(commandText),
+  );
 
   let written = 0;
   let collapsed = 0;
@@ -156,7 +161,6 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
   // fault must be visible to every writer, bookkeeping included).
   let unaudited = 0;
   for (const s of scripts) {
-    const content = `${scope} ${s.key} command: run "${s.cmd}" from the repo root (${s.source}).`;
     // Auto-capture and import both screen their candidate for injection-shaped
     // text; init's rows are external text too — the scope is the checkout
     // directory basename and the command comes from the manifest — so they get
@@ -166,10 +170,10 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
       quarantineCandidate({
         type: "pattern",
         scope,
-        content,
+        content: commandText(s),
         tags: ["init", s.source],
       }),
-      gateCtx,
+      s.source === "package.json" ? { ...gateCtx, packageCommands } : gateCtx,
     );
     if (outcome.action === "promoted") {
       written++;

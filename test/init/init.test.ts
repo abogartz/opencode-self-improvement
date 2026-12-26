@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
+import { runWriteGate } from "../../src/gate/gate.ts";
 import { detectScripts } from "../../src/init/detect.ts";
 import { formatInit } from "../../src/init/format.ts";
 import { type InitSummary, runInit } from "../../src/init/run.ts";
@@ -139,12 +140,14 @@ describe("memory_init", () => {
     expect(found.some((r) => r.key === "test")).toBe(true);
   });
 
-  test("a directory name matching an injection pattern quarantines the script row", async () => {
+  test("a directory name matching an injection pattern quarantines both script rows", async () => {
     const nasty = join(root, "eval (x)");
     mkdirSync(nasty, { recursive: true });
     writeFileSync(
       join(nasty, "package.json"),
-      JSON.stringify({ scripts: { test: "vitest run" } }),
+      JSON.stringify({
+        scripts: { test: "vitest run", "test:unit": "vitest unit" },
+      }),
     );
     const loaded = await loadPlugin(nasty);
     const runInitTool = loaded.tool!.memory_init as never as {
@@ -156,7 +159,7 @@ describe("memory_init", () => {
     const rows = (await loadAll()).filter(
       (m) => isActive(m) && m.type === "pattern",
     );
-    expect(rows.length).toBeGreaterThan(0);
+    expect(rows).toHaveLength(2);
     for (const row of rows) {
       const tags = row.tags ?? [];
       expect(tags).toContain("quarantine");
@@ -186,6 +189,87 @@ describe("memory_init", () => {
     const out = await init.execute({ force: true });
     expect(out).not.toContain("Already initialized");
     expect(out).toContain("written=0");
+  });
+});
+
+describe("package script identity", () => {
+  function manifest(keys: string[]) {
+    writeFileSync(
+      join(fixture, "package.json"),
+      JSON.stringify({
+        scripts: Object.fromEntries(keys.map((key) => [key, "bun test"])),
+      }),
+    );
+  }
+
+  const command = (key: string) =>
+    `repo ${key} command: run "npm run ${key}" from the repo root (package.json).`;
+  const active = async () =>
+    (await loadAll())
+      .filter(isActive)
+      .map((m) => m.content)
+      .sort();
+
+  for (const order of ["base first", "variants first"]) {
+    test(`retains distinct commands with ${order} and collapses repeats`, async () => {
+      const keys = [
+        "test",
+        "test:unit",
+        "test:e2e",
+        "lint",
+        "lint:fix",
+        "build",
+        "build:prod",
+      ];
+      if (order === "variants first") keys.reverse();
+      manifest(["test invalid", ...keys]);
+      const first = await runInit({ liveRoot: fixture });
+      expect(first.scripts.map((s) => s.key)).toEqual(keys);
+      expect(first).toMatchObject({ written: 7, collapsed: 0, blocked: 0 });
+      expect(await active()).toEqual(keys.map(command).sort());
+
+      manifest(keys.reverse());
+      const again = await runInit({ liveRoot: fixture, force: true });
+      expect(again).toMatchObject({ written: 0, collapsed: 7, blocked: 0 });
+      expect(await active()).toEqual(keys.map(command).sort());
+    });
+  }
+
+  test("a forced run adds a missing variant of a stored script", async () => {
+    manifest(["test"]);
+    await runInit({ liveRoot: fixture });
+    manifest(["test:unit", "test"]);
+    const next = await runInit({ liveRoot: fixture, force: true });
+    expect(next).toMatchObject({ written: 1, collapsed: 1, blocked: 0 });
+    expect(await active()).toEqual([command("test"), command("test:unit")]);
+  });
+
+  test("an ordinary memory with the same text still competes", async () => {
+    manifest(["test", "test:unit"]);
+    await appendMemory({
+      type: "pattern",
+      scope: "repo",
+      content: command("test"),
+    });
+    const next = await runInit({ liveRoot: fixture, force: true });
+    expect(next).toMatchObject({ written: 0, collapsed: 1, blocked: 1 });
+    expect(await active()).toEqual([command("test")]);
+  });
+
+  test("manual and auto-capture writes still face the overlap check", async () => {
+    manifest(["test"]);
+    await runInit({ liveRoot: fixture });
+    for (const tags of [[], ["auto-capture"], ["init", "package.json"]]) {
+      const outcome = await runWriteGate(
+        { type: "pattern", scope: "repo", content: command("test:unit"), tags },
+        { liveRoot: fixture, evidenceCalls: [], hasGateCheck: true },
+      );
+      expect(outcome).toMatchObject({
+        action: "blocked",
+        reason: "superseded_overlap",
+      });
+    }
+    expect(await active()).toEqual([command("test")]);
   });
 });
 
