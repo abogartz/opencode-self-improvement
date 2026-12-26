@@ -472,7 +472,8 @@ describe("renderMemoryReport", () => {
       store: payload().store,
       blocked: [],
     });
-    expect(text).toContain("CONTEXT WINDOW — is memory bloating your context?");
+    expect(text).toContain("CONTEXT WINDOW — injected memory and prompt usage");
+    expect(text).toContain("excludes plugin tool definitions");
     expect(text).toContain(
       "MEMORY ATTRIBUTION — answered from memory vs re-reading files",
     );
@@ -1997,10 +1998,23 @@ describe("windowLines / attributionLines", () => {
     expect(lines).toContain("epochs whose bytes moved  1 this session");
   });
 
+  test("the prompt share estimates only the injected block", () => {
+    const lines = windowLines(
+      payload({
+        blockChars: 160,
+        measured: { at: "x", input: 10000, read: 0, write: 0 },
+      }),
+    ).join("\n");
+    expect(lines).toContain("160c ≈ 40 tok");
+    expect(lines).toContain(
+      "≈ 10k prompt tok · injected block ≈ 0.4% (excludes plugin tool definitions)",
+    );
+  });
+
   test("no measurement yet degrades honestly, never 0%", () => {
     const lines = windowLines(payload({ measured: null })).join("\n");
     expect(lines).toContain("not measured yet");
-    expect(lines).not.toContain("0% of it");
+    expect(lines).not.toContain("injected block ≈");
   });
 
   test("zero byte changes does not claim provider cache success", () => {

@@ -329,7 +329,7 @@ function MemoryPanel(props: {
         </For>
       </Show>
 
-      <Section t="CONTEXT WINDOW — is memory bloating your context?" />
+      <Section t="CONTEXT WINDOW — injected memory and prompt usage" />
       <Show
         when={s()}
         fallback={

@@ -94,11 +94,8 @@ export function cacheLines(p: StatusPayload): string[] {
 }
 
 /**
- * CONTEXT WINDOW — the "is memory bloating my context?" answer, built ONLY from
- * numbers we trust: the exact injected block (we wrote those bytes), the
- * provider's own cache receipts, and the memory byte-change count. No estimated
- * decomposition of the system prompt or history (we cannot measure those); the
- * one honest share we can state is memory as a slice of what was actually sent.
+ * Estimate the injected block's share of the reported prompt. We know the
+ * block length, but the host does not break out tokens for tool definitions.
  */
 export function windowLines(p: StatusPayload): string[] {
   const memTok = estTok(p.blockChars);
@@ -112,7 +109,7 @@ export function windowLines(p: StatusPayload): string[] {
     const share = Math.round((memTok / used) * 1000) / 10;
     const rate = cacheRate(m);
     out.push(
-      `  of what you sent  ≈ ${fmtCount(used)} prompt tok · memory is ${share}% of it`,
+      `  ≈ ${fmtCount(used)} prompt tok · injected block ≈ ${share}% (excludes plugin tool definitions)`,
     );
     out.push(
       rate
@@ -450,7 +447,7 @@ export function renderMemoryReport(input: {
     );
     out.push(
       "",
-      "CONTEXT WINDOW — is memory bloating your context?",
+      "CONTEXT WINDOW — injected memory and prompt usage",
       ...windowLines(status),
     );
     out.push("", "INJECTED BLOCK (verbatim)");
