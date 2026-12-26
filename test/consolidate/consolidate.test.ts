@@ -38,6 +38,49 @@ const C =
   "finance reconciles the zebra brasserie ledger nightly and mails a digest before opening";
 
 describe("consolidation clustering", () => {
+  test.each([2, 6, 7, 10])(
+    "reports %i members without replaying oversized groups",
+    (size) => {
+      const rows = "today again soon later first once twice always maybe often"
+        .split(" ")
+        .slice(0, size)
+        .map((word) =>
+          mem({
+            content: `When build fails with error E42: the cache folder is stale and must be cleared before the next build run ${word}`,
+          }),
+        );
+      const large = size > 6;
+      const report = proposeConsolidations(
+        rows,
+        new Map(),
+        large
+          ? [
+              {
+                terms: ["build"],
+                get rows(): string[] {
+                  throw new Error("oversized group reached read replay");
+                },
+              },
+            ]
+          : [],
+        { maxMembers: 10 },
+      );
+      expect(report.clusters).toBe(large ? 0 : 1);
+      expect(report.unmeasured).toHaveLength(large ? 0 : 1);
+      expect(report.plans).toHaveLength(0);
+      expect(report.rowsAfter).toBe(size);
+      expect(report.oversized).toEqual(
+        large ? [{ scope: "build", type: "learning", size, limit: 6 }] : [],
+      );
+      const out = renderProposals(report);
+      expect(out).not.toContain("memory_merge_review(");
+      if (large) {
+        expect(out).toContain(`learning/build  ${size} rows`);
+        expect(out).toContain("all eligible groups exceed the merge limit");
+        expect(clustersFor(rows, { maxMembers: 10 })[0]).toHaveLength(size);
+      }
+    },
+  );
   test("near-duplicate settled rows in one scope and type form one cluster", () => {
     const rows = [
       mem({ content: A }),
@@ -246,6 +289,7 @@ describe("proposal rendering", () => {
     const text = renderProposals({
       plans: [],
       unmeasured: [],
+      oversized: [],
       clusters: 0,
       rowsBefore: 4,
       rowsAfter: 4,

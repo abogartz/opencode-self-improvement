@@ -41,6 +41,7 @@ export const register: ToolRegister = (editor, deps) => {
           {
             clusters: shown.length,
             clusters_unmeasured: report.unmeasured.length,
+            clusters_oversized: report.oversized.length,
             rows: report.rowsBefore,
             would_drop: report.rowsBefore - report.rowsAfter,
           },

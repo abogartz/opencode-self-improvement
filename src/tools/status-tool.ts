@@ -95,6 +95,7 @@ export const register: ToolRegister = (editor, deps) => {
           clusters: scan.clusters,
           provable: scan.plans.length,
           unmeasured: scan.unmeasured.length,
+          oversized: scan.oversized.length,
         };
         const harnessActivity = summarizeHarnessActivity(
           { lines: evidenceLines, reader: detailReader, sid },

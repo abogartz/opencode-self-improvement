@@ -11,7 +11,11 @@ import { flattenMemoryText } from "../store/sanitize.ts";
 export function renderProposals(report: ProposalReport): string {
   const out: string[] = ["CONSOLIDATION PROPOSALS — nothing was written", ""];
   if (!report.plans.length) {
-    out.push("  none — no cluster proved it could hold its reads.");
+    out.push(
+      report.oversized.length && !report.clusters
+        ? "  none — all eligible groups exceed the merge limit."
+        : "  none — no cluster proved it could hold its reads.",
+    );
   }
   for (const p of report.plans) {
     let projected = p.survivor;
@@ -55,6 +59,15 @@ export function renderProposals(report: ProposalReport): string {
         "",
       );
     }
+  }
+  if (report.oversized.length) {
+    out.push("OVERSIZED GROUPS — skipped before read replay");
+    for (const group of report.oversized) {
+      out.push(
+        `  ${flattenMemoryText(group.type)}/${flattenMemoryText(group.scope)}  ${group.size} rows exceed the merge limit of ${group.limit}`,
+      );
+    }
+    out.push("");
   }
   if (!report.plans.length) return out.join("\n");
 

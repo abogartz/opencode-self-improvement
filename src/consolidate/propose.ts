@@ -45,6 +45,7 @@ import {
 
 /** Default jaccard floor for "these two rows are the same statement". */
 export const DEFAULT_JACCARD = 0.55;
+const MERGE_LIMIT = 6;
 
 /** Aliases are useful up to a point; a merged row that hoards 60 words is noise. */
 export const MAX_MERGED_KW = MAX_KEYWORDS;
@@ -149,9 +150,20 @@ export function clustersFor(
   rows: Memory[],
   opts: ClusterOptions = {},
 ): Memory[][] {
+  return scanClusters(rows, opts).clusters;
+}
+
+interface OversizedGroup {
+  scope: string;
+  type: string;
+  size: number;
+  limit: number;
+}
+
+function scanClusters(rows: Memory[], opts: ClusterOptions) {
   const min = opts.jaccard ?? DEFAULT_JACCARD;
   const minMembers = opts.minMembers ?? 2;
-  const maxMembers = opts.maxMembers ?? 6;
+  const maxMembers = opts.maxMembers ?? MERGE_LIMIT;
   const pool = rows
     .filter((m) => !m.superseded_by && m.status !== "open" && m.content.trim())
     .sort((a, b) => cmpTs(a.ts, b.ts))
@@ -195,19 +207,26 @@ export function clustersFor(
     members.push(member);
     groups.set(root, members);
   });
-  return (
-    [...groups.values()]
-      .filter((g) => g.length >= minMembers && g.length <= maxMembers)
-      // A third row can connect two rows whose direct edge was vetoed. Check
-      // every pair before offering a component as one consolidation.
-      .filter((g) =>
-        g.every((i, offset) =>
-          g.slice(offset + 1).every((j) => pairAllowed(i, j)),
-        ),
-      )
-      .map((g) => g.map((member) => member.row))
-      .sort((a, b) => cmpTs(a[0]!.ts, b[0]!.ts))
-  );
+  const clusters: Memory[][] = [];
+  const oversized: OversizedGroup[] = [];
+  // Insertion order follows the earliest member in the sorted pool.
+  groupsLoop: for (const group of groups.values()) {
+    if (group.length < minMembers) continue;
+    // A third row can connect two rows whose direct edge was vetoed.
+    // Check both kinds of groups without copying large slices.
+    for (const [i, member] of group.entries()) {
+      for (let j = i + 1; j < group.length; j++) {
+        if (!pairAllowed(member, group[j]!)) continue groupsLoop;
+      }
+    }
+    if (group.length > maxMembers) {
+      const { type, scope } = group[0]!.row;
+      oversized.push({ type, scope, size: group.length, limit: maxMembers });
+    } else {
+      clusters.push(group.map((member) => member.row));
+    }
+  }
+  return { clusters, oversized };
 }
 
 /**
@@ -397,7 +416,9 @@ export interface ProposalReport {
    * Visibility without mergeability is the bound.
    */
   unmeasured: MergePlan[];
-  /** Every cluster the pass found, accepted or not. */
+  /** Summaries only. These groups never enter read replay. */
+  oversized: OversizedGroup[];
+  /** Every in-limit cluster, accepted or not. */
   clusters: number;
   rowsBefore: number;
   rowsAfter: number;
@@ -417,7 +438,14 @@ export function proposeConsolidations(
   reads: ReadSet[],
   opts: ClusterOptions = {},
 ): ProposalReport {
-  const clusters = clustersFor(rows, opts);
+  // A diagnostic clustersFor scan may raise the cutoff, a proposal cannot.
+  const { clusters, oversized } = scanClusters(rows, {
+    ...opts,
+    maxMembers:
+      opts.maxMembers !== undefined && opts.maxMembers < MERGE_LIMIT
+        ? opts.maxMembers
+        : MERGE_LIMIT,
+  });
   const plans = clusters.map((c) => proposeCluster(rows, c, use, reads));
   const accepted = plans.filter((p) => p.accepted);
   const unmeasured = plans.filter((p) => !p.accepted && p.reads.length === 0);
@@ -426,6 +454,7 @@ export function proposeConsolidations(
     list.reduce((n, m) => n + formatMemory(m).length, 0);
   return {
     plans: accepted,
+    oversized,
     unmeasured,
     clusters: clusters.length,
     rowsBefore: rows.length,

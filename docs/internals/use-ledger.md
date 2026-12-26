@@ -120,6 +120,12 @@ unmeasured clusters — from the same read-only pass `memory_consolidate` runs.
 Counts only: no store bytes are mutated, and an unmeasured cluster is never
 merged (docs/adr/0012).
 
+Groups larger than six rows are counted separately. Every pair must still pass
+the duplicate guards, even if a third row connects a conflicting pair. `memory_consolidate`
+lists the type, scope and size of each visible oversized group. These groups
+skip read replay and never produce merge commands. The aggregate count in
+`memory_status` covers the shared store without naming other projects' groups.
+
 `never retrieved` is stated, not acted on. Pruning is your decision, and retired
 rows cannot inherit reinforcement: ledger rows are verified against the store on
 read.

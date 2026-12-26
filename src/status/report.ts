@@ -506,7 +506,9 @@ export function renderMemoryReport(input: {
   if (store.consolidation) {
     const c = store.consolidation;
     out.push(
-      `  consolidation  ${c.clusters} cluster${c.clusters === 1 ? "" : "s"} · ${c.provable} provable · ${c.unmeasured} unmeasured — unmeasured clusters are never merged; memory_consolidate lists them`,
+      `  consolidation  ${c.clusters} cluster${c.clusters === 1 ? "" : "s"} · ${c.provable} provable · ${c.unmeasured} unmeasured` +
+        (c.oversized ? ` · ${c.oversized} oversized (skipped)` : "") +
+        " — unmeasured clusters are never merged; memory_consolidate lists them",
     );
   }
   if (store.useOutcome) {

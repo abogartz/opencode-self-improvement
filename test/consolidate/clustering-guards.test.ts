@@ -328,6 +328,13 @@ describe("the guard pins", () => {
     expect(clustersFor([db3, bridge])).toHaveLength(1);
     expect(clustersFor([db4, bridge])).toHaveLength(1);
     expect(clustersFor([db3, db4, bridge])).toEqual([]);
+    const bridges = ["deadline", "limit", "timeout", "interval", "period"].map(
+      (end) => mem({ content: bridge.content.replace("deadline", end) }),
+    );
+    expect(clustersFor([db3, ...bridges])[0]).toHaveLength(6);
+    const report = proposeConsolidations([db3, db4, ...bridges], new Map(), []);
+    expect(report.clusters).toBe(0);
+    expect(report.oversized).toEqual([]);
   });
 
   test("MIN_CONTENT: rows under the content floor never cluster", () => {

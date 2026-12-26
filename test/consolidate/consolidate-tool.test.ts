@@ -49,6 +49,51 @@ function resolveCommands(report: string) {
 }
 
 describe("memory_consolidate tool", () => {
+  test("oversized sightings stay separate from plans and respect visibility and scope", async () => {
+    const plugin = await loadPlugin(root);
+    try {
+      const ctx = { sessionID: "ses_oversized" };
+      const insert = async (scope: string, count: number, repo?: string) => {
+        for (let i = 0; i < count; i++)
+          await appendMemory({
+            type: "learning",
+            scope,
+            status: "settled",
+            content: `${A} variant${String.fromCharCode(97 + i)}`,
+            repo,
+          });
+      };
+      await insert("large", 7);
+      await insert("private", 10, "other-repo");
+      await insert("small", 2);
+      const small = (await loadAll()).filter((m) => m.scope === "small");
+      await recordHits("recall", ctx.sessionID, small, [
+        "arm64",
+        "build",
+        "flimflam",
+      ]);
+      const bytes = async () =>
+        (await memoryFiles()).map((path) => [path, readFileSync(path)]);
+      const before = await bytes();
+      const report = await plugin.tools.memory_consolidate!.execute({}, ctx);
+      expect(report.content).toContain("learning/large  7 rows");
+      expect(report.content).toContain("limit of 6");
+      expect(report.content).not.toContain("private");
+      expect(resolveCommands(report.content)).toHaveLength(1);
+      const scoped = await plugin.tools.memory_consolidate!.execute(
+        { scope: "small" },
+        ctx,
+      );
+      expect(scoped.content).not.toContain("large");
+      const status = await plugin.tools.memory_status!.execute({}, ctx);
+      expect(status.content).toContain("1 cluster · 1 provable · 0 unmeasured");
+      expect(status.content).toContain("2 oversized");
+      expect(status.content).not.toContain("learning/private");
+      expect(await bytes()).toEqual(before);
+    } finally {
+      await plugin.cleanup();
+    }
+  });
   test("consolidating an open row refuses before either row changes", async () => {
     const plugin = await loadPlugin(root);
     try {

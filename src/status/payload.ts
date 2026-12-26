@@ -82,7 +82,12 @@ export interface StoreCounts {
    * named clusters are memory_consolidate's report. Undefined until the
    * scan runs.
    */
-  consolidation?: { clusters: number; provable: number; unmeasured: number };
+  consolidation?: {
+    clusters: number;
+    provable: number;
+    unmeasured: number;
+    oversized?: number;
+  };
 }
 
 /**
