@@ -9,6 +9,7 @@
 // than another session's epoch. Against a REMOTE server the panel reports that
 // status is local-only (the RPC surface is the follow-up).
 import { watch, type FSWatcher } from "node:fs";
+import type { ScrollBoxRenderable } from "@opentui/core";
 import { For, Show, createSignal } from "solid-js";
 import { Plugin, usePlugin } from "@opencode/plugin/tui";
 import type { PanelInput } from "@opencode/plugin/tui/context";
@@ -265,15 +266,23 @@ export default Plugin.define({
   },
 });
 
-function MemoryPanel(props: {
+export function MemoryPanel(props: {
   panel: PanelInput;
   refresh: (sid?: string) => Promise<void>;
   status: StatusPayload | null;
   blocked: BlockedRow[];
 }) {
   const context = usePlugin();
+  let scroll: ScrollBoxRenderable | undefined;
+  // Let the host own focus across fullscreen and docked transitions.
   context.keymap.layer(() => ({
+    enabled: props.panel.focused,
     commands: [
+      { bind: "escape", run: props.panel.close },
+      { bind: "up", run: () => scroll?.scrollBy(-1) },
+      { bind: "down", run: () => scroll?.scrollBy(1) },
+      { bind: "pageup", run: () => scroll?.scrollBy(-1, "viewport") },
+      { bind: "pagedown", run: () => scroll?.scrollBy(1, "viewport") },
       {
         id: "self-improvement.memory.refresh",
         title: "Refresh",
@@ -292,8 +301,8 @@ function MemoryPanel(props: {
   const s = () => props.status;
   const evidenceDrops = () =>
     evidenceWriteLines(s()?.droppedEvidenceWrites, "snapshot");
-  return (
-    <box flexDirection="column" paddingLeft={1} paddingRight={1}>
+  const report = (
+    <box flexDirection="column" flexShrink={0} paddingLeft={1} paddingRight={1}>
       <text fg={context.theme.text.base}>
         MEMORY — as of {s() ? age(s()!.at) : "never"}
         {s() ? ` · ${s()!.sessionID}` : ""}
@@ -437,9 +446,15 @@ function MemoryPanel(props: {
               : "")}
         </text>
       </Show>
-
-      <text fg={context.theme.text.base}>
-        {"\n  r refresh · f fullscreen · esc close"}
+    </box>
+  );
+  return (
+    <box flexDirection="column" flexGrow={1} minHeight={0}>
+      <scrollbox flexGrow={1} minHeight={0} ref={scroll} scrollX={false}>
+        {report}
+      </scrollbox>
+      <text flexShrink={0} fg={context.theme.text.base}>
+        {"  ↑↓ scroll · r refresh · f fullscreen · esc close"}
       </text>
     </box>
   );

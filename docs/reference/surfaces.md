@@ -18,8 +18,9 @@ The plugin ships a TUI half (`@opencode/plugin/tui`) that loads automatically.
   an explicit abstention), **RECENT BLOCKED WRITES** (with gate reasons), **STORE**
   (active / superseded / open / scopes). The `malformed` count covers skipped
   rows with a missing `ts`, `type` or `scope` or an invalid timestamp. STORE
-  separately counts rows loaded without a `content` field. Press `r` to refresh
-  or `f` for fullscreen.
+  separately counts rows loaded without a `content` field. While the panel has
+  focus, scroll with ↑/↓ or Page Up/Page Down. Press `r` to refresh, `f` to
+  toggle fullscreen, or Esc to close.
 - **Block toast** when a write is refused (`notifyBlocked: false` to silence).
 
 ## Desktop / web / IDE
