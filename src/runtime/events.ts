@@ -55,6 +55,7 @@ export interface RideAt {
 }
 
 interface HookDependencies {
+  subscriptionFailed?: (subsystem: "lifecycle") => void;
   observeCompaction?: (phase: CompactionEvent["phase"]) => void;
   guarded: typeof Guarded;
   sessions: ReturnType<typeof createInjectionEpochs>;
@@ -109,6 +110,7 @@ export async function registerHooks(
   host: MemoryLifecycleHost,
   {
     observeCompaction,
+    subscriptionFailed,
     guarded,
     sessions,
     instanceDir,
@@ -426,6 +428,7 @@ export async function registerHooks(
       console.warn(
         `[opencode-self-improvement] lifecycle subscription or cleanup failed (ignored): ${safeErrorMessage(err)}`,
       );
+      subscriptionFailed?.("lifecycle");
     },
   });
 }

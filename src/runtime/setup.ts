@@ -11,7 +11,11 @@ import { forgetUsage } from "../status/usage.ts";
 import { guarded, setGuardedFailureReporter } from "../core/hooks.ts";
 import { frontierBudget, injectBudget } from "../core/config/budgets.ts";
 import type { Memory } from "../store/model/memory.ts";
-import { recordBestEffort } from "../telemetry/record.ts";
+import {
+  captureEvidenceContext,
+  recordBestEffort,
+  recordSyncBestEffort,
+} from "../telemetry/record.ts";
 import { sharedTerms } from "../recall/shared-terms.ts";
 import { configureAutoCapture } from "./capture.ts";
 import { createInjectionEpochs } from "../inject/epochs.ts";
@@ -81,6 +85,30 @@ async function setupAttributedMemory(
     ),
   );
   setRepoScope(setupRoot ? resolveRepo(setupRoot) : null);
+  // These streams belong to the plugin instance, not whichever session
+  // or repository is current by the time the iterator throws.
+  const owner = captureEvidenceContext("?");
+  let disposing = false;
+  let registering = true;
+  let earlyFailure = false;
+  function subscriptionFailed(subsystem: "capture" | "lifecycle") {
+    // Lifecycle uses the same error callback for hook disposal failures.
+    if (disposing) return;
+    // A failed registration can report errors from rolling back hooks
+    // before a subscription has even started. Only commit an early
+    // stream failure once registration succeeds.
+    if (registering) {
+      earlyFailure = true;
+      return;
+    }
+    recordSyncBestEffort(
+      "subscription_failed",
+      { subsystem, reason: "subscription_error" },
+      false,
+      undefined,
+      owner,
+    );
+  }
   // THIS instance's own workspace. The module scope says who loaded last;
   // this says who I am. An unbound session that calls into THIS instance
   // resolves here — never to another instance's scope (multi-setup).
@@ -193,6 +221,7 @@ async function setupAttributedMemory(
 
   const compaction = compactionCheck(host);
   const lifecycle = await registerHooks(host.lifecycle, {
+    subscriptionFailed,
     observeCompaction: compaction.observe,
     guarded,
     sessions,
@@ -223,6 +252,8 @@ async function setupAttributedMemory(
 
   if (typeof lifecycle?.dispose !== "function")
     throw new Error("Memory host lifecycle registration requires dispose");
+  registering = false;
+  if (earlyFailure) subscriptionFailed("lifecycle");
   let capture: ReturnType<typeof configureAutoCapture> | undefined;
   let cleanup: Promise<void> | undefined;
   const runtime: MemoryRuntime = {
@@ -240,6 +271,7 @@ async function setupAttributedMemory(
     },
     dispose() {
       if (cleanup) return cleanup;
+      disposing = true;
       // Start both synchronously, even if one disposer throws. Wait for both
       // before reporting failure so callers can safely release the store.
       const hooksDone = (async () => lifecycle.dispose())();
@@ -264,6 +296,7 @@ async function setupAttributedMemory(
     compaction.verify(declared.compaction);
     const captureHost = host.capture;
     capture = configureAutoCapture(captureHost, options, {
+      subscriptionFailed,
       instanceDir,
       gateContext,
       guarded,

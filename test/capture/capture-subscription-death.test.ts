@@ -5,7 +5,7 @@
 // evidence log — instead of killing capture in silence. An abort is teardown,
 // not an anomaly, and leaves no console line. The dropped-write counter
 // measures lost evidence WRITES: a loop exit drops no write, so it must not
-// tick the counter, and the dead loop writes no receipt.
+// tick the counter when the subscription failure receipt lands.
 //
 // The shipped harness fake iterator parks and yields but cannot throw, so
 // this file wraps `ctx.event.subscribe` in-process (patching the
@@ -22,7 +22,7 @@ import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns } from "../../src/index.ts";
 import { droppedEvidenceWrites } from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
-import { sleep } from "../helpers/logfmt.ts";
+import { readEvidenceLog, sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -153,7 +153,7 @@ async function aliveInstance(): Promise<LoadedPlugin> {
   return loaded;
 }
 
-test("a throwing event iterator names the dead capture loop on the console, with no receipt and no dropped-write tick", async () => {
+test("a throwing event iterator warns and records the dead capture loop without a dropped-write tick", async () => {
   expect(patched).toBe(true); // the wrap must be live or the test measures nothing
   const loaded = await aliveInstance();
   const counterBefore = droppedEvidenceWrites();
@@ -165,6 +165,11 @@ test("a throwing event iterator names the dead capture loop on the console, with
   // The fix's trace, awaited (not slept for): the exact guarded()-shape line.
   await waitFor(() => captureWarns().length > 0);
   expect(captureWarns()).toEqual([`${WARN_NAME} event iterator exploded`]);
+  expect(
+    readEvidenceLog().filter(
+      (row) => row.ev === "subscription_failed" && row.subsystem === "capture",
+    ),
+  ).toHaveLength(1);
   // The counter measures lost evidence WRITES. Nothing was dropped here, so
   // a tick would misreport data loss to every later reader of memory_status.
   expect(droppedEvidenceWrites()).toEqual(counterBefore);
@@ -188,4 +193,7 @@ test("an aborted iterator exit leaves no console line — teardown is not an ano
   await loaded.cleanup();
   await sleep(500);
   expect(captureWarns()).toEqual([]);
+  expect(
+    readEvidenceLog().filter((row) => row.ev === "subscription_failed"),
+  ).toHaveLength(0);
 });
