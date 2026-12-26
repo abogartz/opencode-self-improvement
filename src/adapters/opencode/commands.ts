@@ -4,16 +4,17 @@
 // (write-if-missing; never overwrites a user's edits). Failures are swallowed —
 // a missing command degrades to "ask the model to call the tool".
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { readMemoryCommand } from "opencode-self-improvement/host";
 
 export function commandsDir(): string {
-  return (
-    process.env.OPENCODE_COMMANDS_DIR ||
-    join(homedir(), ".config", "opencode", "commands")
-  );
+  const override = process.env.OPENCODE_COMMANDS_DIR;
+  if (override) return override;
+  const xdg = process.env.XDG_CONFIG_HOME;
+  const config = xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".config");
+  return join(config, "opencode", "commands");
 }
 
 export async function ensureCommand(name: string): Promise<string | null> {
@@ -22,8 +23,9 @@ export async function ensureCommand(name: string): Promise<string | null> {
     const target = join(commandsDir(), `${name}.md`);
     if (existsSync(target)) return null;
     const text = await readMemoryCommand(name);
-    await mkdir(commandsDir(), { recursive: true });
-    await Bun.write(target, text);
+    await mkdir(dirname(target), { recursive: true });
+    // Another loader or editor may have created the file during the awaits.
+    await writeFile(target, text, { flag: "wx" });
     return target;
   } catch {
     return null;

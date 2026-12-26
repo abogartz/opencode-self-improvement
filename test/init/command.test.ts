@@ -31,6 +31,74 @@ afterEach(() => {
 });
 
 describe("ensureInitCommand", () => {
+  test("concurrent installers claim a new file only once", async () => {
+    const results = await Promise.all([
+      ensureCommand("repo-init"),
+      ensureCommand("repo-init"),
+    ]);
+    expect(results.filter(Boolean)).toEqual([
+      join(commandsDirPath, "repo-init.md"),
+    ]);
+  });
+
+  test.each(["override", "xdg", "relative", "empty", "unset"])(
+    "installs both commands once in an isolated home (%s)",
+    (mode) => {
+      const home = join(root, "home");
+      const xdg = join(root, "profile");
+      mkdirSync(home);
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+      };
+      delete env.XDG_CONFIG_HOME;
+      if (mode !== "override") delete env.OPENCODE_COMMANDS_DIR;
+      if (mode === "override" || mode === "xdg") env.XDG_CONFIG_HOME = xdg;
+      if (mode === "relative") env.XDG_CONFIG_HOME = "relative";
+      if (mode === "empty") env.XDG_CONFIG_HOME = "";
+      const fallback = join(home, ".config", "opencode", "commands");
+      const profile = join(xdg, "opencode", "commands");
+      const target =
+        mode === "override"
+          ? commandsDirPath
+          : mode === "xdg"
+            ? profile
+            : fallback;
+      const install = () => {
+        const child = Bun.spawnSync({
+          cmd: [
+            process.execPath,
+            "-e",
+            `
+            import { homedir } from "node:os";
+            import { ensureCommand } from ${JSON.stringify(new URL("../../src/adapters/opencode/commands.ts", import.meta.url).href)};
+            if (homedir() !== process.env.HOME) throw new Error("unexpected home");
+            for (const name of ["repo-init", "memory-report"]) await ensureCommand(name);
+          `,
+          ],
+          cwd: root,
+          env,
+        });
+        if (child.exitCode) throw new Error(child.stderr.toString());
+      };
+      install();
+      for (const dir of [commandsDirPath, profile, fallback]) {
+        if (dir !== target) expect(existsSync(dir)).toBe(false);
+      }
+      const files = ["repo-init.md", "memory-report.md"].map((name) =>
+        join(target, name),
+      );
+      for (const file of files) {
+        expect(readFileSync(file, "utf8")).toContain("description:");
+        writeFileSync(file, "edited");
+      }
+      install();
+      for (const file of files)
+        expect(readFileSync(file, "utf8")).toBe("edited");
+    },
+  );
+
   test.each(["repo-init", "memory-report"])(
     "fresh /%s installation retains its description frontmatter",
     async (name) => {

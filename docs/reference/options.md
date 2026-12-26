@@ -168,7 +168,7 @@ getting to buy reach it could have had for free.
 | `OPENCODE_MEMORY_INJECT_BUDGET` | Fallback for `injectBudget`. |
 | `OPENCODE_MEMORY_FRONTIER_BUDGET` | Fallback for `frontierBudget`. |
 | `OPENCODE_MEMORY_AMBIGUOUS` | Companion to `OPENCODE_MEMORY_DEDUP`: when a near-duplicate pair turns out to name two different things that both hold, keep both rows instead of collapsing them to the newest. On by default; `0`, `off` or `false` restores the collapse. Applies only while the dedup pass is on. The pass itself is in [Research flags](flags.md); the measurement behind it is [ADR 0002](../adr/0002-window-dedup.md). |
-| `OPENCODE_COMMANDS_DIR` | Where the plugin mirrors its slash commands (default `~/.config/opencode/commands`). |
+| `OPENCODE_COMMANDS_DIR` | Overrides the [slash command directory](install.md#slash-command-files). Defaults to `$XDG_CONFIG_HOME/opencode/commands` for an absolute XDG path, otherwise `~/.config/opencode/commands`. |
 | `OPENCODE_VIEWER_HOST` | Interface the editor binds to (default `127.0.0.1`). A non-loopback bind requires token authentication. Traffic is still plain HTTP; use only on a network you control. See [Browser editor](surfaces.md#browser-editor) for login and API authentication. |
 | `OPENCODE_VIEWER_PORT` | Admin editor port (default `8787`). |
 | `OPENCODE_VIEWER_ALLOWED_HOSTS` | Comma-separated hosts beyond loopback. Any non-loopback hostname also requires token authentication, even when the bind address is loopback. See [Browser editor](surfaces.md#browser-editor). |

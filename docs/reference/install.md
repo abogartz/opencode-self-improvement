@@ -18,6 +18,19 @@ Needs Bun 1.4.0 or newer in the opencode build (the tested floor); the
 behavior below that floor is tracked in
 [#618](https://github.com/abogartz/opencode-self-improvement/issues/618).
 
+## Slash command files
+
+On load the plugin adds `repo-init.md` and `memory-report.md` if missing. It
+keeps your edits. An explicit `OPENCODE_COMMANDS_DIR` takes precedence. Otherwise
+the files go under `$XDG_CONFIG_HOME/opencode/commands` when `XDG_CONFIG_HOME`
+is an absolute path, or `~/.config/opencode/commands` when empty, relative or unset.
+
+Older installs used `~/.config/opencode/commands` even with a separate XDG
+profile. Changing profiles or uninstalling the plugin can leave copies behind.
+Compare both files in the old directory with your active copies. Save any
+custom edits, check that no other profile uses the old files, and remove only
+the obsolete copies by hand. Restart OpenCode to refresh the command list.
+
 ## How an unpinned entry resolves
 
 An unpinned entry resolves `@latest` exactly once and is never re-resolved
