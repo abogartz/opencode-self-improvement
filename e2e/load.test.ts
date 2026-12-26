@@ -60,7 +60,7 @@ async function assertLoads(pluginPath: string, marker: string) {
   // Every registered tool must reach the model, or the plugin is broken.
   const tools = await toolsOffered(fake);
   for (const name of MEMORY_TOOLS) expect(tools).toContain(name);
-  for (const name of ["repo-init", "memory-report"])
+  for (const name of ["repo-init", "memory-report", "review-memories"])
     expect(
       await Bun.file(join(g.env.OPENCODE_COMMANDS_DIR, `${name}.md`)).text(),
     ).toBe(await Bun.file(join(REPO, "command", `${name}.md`)).text());

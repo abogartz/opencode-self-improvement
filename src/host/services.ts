@@ -9,12 +9,16 @@ export function memoryDirectory(): string {
   return memoryRoot();
 }
 
-export type MemoryCommand = "repo-init" | "memory-report";
+const memoryCommands = [
+  "repo-init",
+  "memory-report",
+  "review-memories",
+] as const;
+export type MemoryCommand = (typeof memoryCommands)[number];
 
 /** Read a shipped command without making adapters depend on package layout. */
 export function readMemoryCommand(name: MemoryCommand): Promise<string> {
-  if (name !== "repo-init" && name !== "memory-report")
-    throw new Error("Unknown memory command");
+  if (!memoryCommands.includes(name)) throw new Error("Unknown memory command");
   return readFile(new URL(`../../command/${name}.md`, import.meta.url), "utf8");
 }
 
