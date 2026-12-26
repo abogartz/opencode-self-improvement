@@ -20,11 +20,11 @@ opencode plugin add opencode-self-improvement
 
 Restart OpenCode. For the desktop app, run `opencode service restart`.
 
-1. In a fresh project with a `test` script in its root `package.json`, run `/repo-init` in OpenCode. In the `memory_init` tool output, look for the exact command `npm run test` and check the `Memories:` line for `collapsed=0` and `blocked=0`.
+1. In a fresh npm project with a `test` script in its root `package.json`, run `/repo-init` in OpenCode. In the `memory_init` tool output, look for the exact command `npm run test` and check the `Memories:` line for `collapsed=0` and `blocked=0`.
 2. Open a fresh session in the same repo and ask “How do I run the test script?”
 3. Use `/memory` in the terminal UI or `/memory-report` in chat to see what memory reached the session.
 
-`/repo-init` detects up to eight commands, including build, lint, and typecheck scripts. Use `/repo-init force` after a refactor. [See manual, pinned, and checkout installs](docs/reference/install.md).
+`/repo-init` detects up to eight commands. For package scripts it uses the root `packageManager` declaration (Bun, pnpm, Yarn or npm), then the lockfiles if they identify a single runner. Otherwise it uses npm. Run `/repo-init force` after a refactor or a package manager change. [See manual, pinned, and checkout installs](docs/reference/install.md).
 
 **Check what was saved.** The script list shows what the plugin detected. If it blocked or combined writes, ask the agent to verify the command with `memory_recall`. `npm run test:e2e` runs a different script. For a blocked write, inspect `memory_evidence ev=write_blocked` and read the script before retrying. Confirm any team convention the agent inferred.
 

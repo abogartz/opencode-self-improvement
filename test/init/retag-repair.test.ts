@@ -9,7 +9,7 @@
 // it delegates to the real module unless a test arms a ts, and afterEach
 // empties the armed set.
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
@@ -87,6 +87,33 @@ const ctx = (): GateContext => ({
   evidenceCalls: [],
   hasGateCheck: true,
   trusted: true,
+});
+
+test("a failed command retirement is reported and forced init finishes it", async () => {
+  const { runInit } = await import("../../src/init/run.ts");
+  const { formatInit } = await import("../../src/init/format.ts");
+  const run = (packageManager: string) => {
+    writeFileSync(
+      join(liveRoot, "package.json"),
+      JSON.stringify({ packageManager, scripts: { test: "bun test" } }),
+    );
+    return runInit({ liveRoot, force: true });
+  };
+  await run("npm@11");
+  const [old] = await loadAll();
+  if (!old) throw new Error("Expected initial command");
+  throwOn.add(old.ts);
+  const partial = await run("bun@1");
+  expect(partial).toMatchObject({ written: 1, staleCommands: 1 });
+  expect(formatInit(partial)).toContain("/repo-init force");
+  const retry = await run("bun@1");
+  expect(retry).toMatchObject({ written: 0, collapsed: 1, staleCommands: 0 });
+  const rows = await loadAll();
+  expect(rows).toHaveLength(2);
+  const current = rows.filter((m) => !m.superseded_by);
+  expect(current).toHaveLength(1);
+  expect(current[0]?.content).toContain('"bun run test"');
+  expect(rows.find((m) => m.ts === old.ts)?.superseded_by).toBe(current[0]?.ts);
 });
 
 describe("re-tag repair", () => {

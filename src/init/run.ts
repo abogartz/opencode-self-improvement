@@ -23,6 +23,8 @@ import {
 } from "./detect.ts";
 import { type RetagResult, retagQuarantinedRows } from "./retag.ts";
 import { readStamp, writeStampFile } from "./stamp.ts";
+import { previousCommands } from "./package-commands.ts";
+import { markSuperseded } from "../store/files/supersede.ts";
 
 export interface InitArgs {
   liveRoot: string;
@@ -45,6 +47,8 @@ export interface InitSummary {
   blocked: number;
   /** Written rows whose write_promoted audit line fell. */
   unaudited?: number;
+  /** A new command landed but the prior runner could not be retired. */
+  staleCommands?: number;
   /** The stamp file could not be written; init must be re-run. */
   stampError?: string;
   /** True when a legacy store-row stamp was honoured and copied to the file. */
@@ -68,7 +72,7 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
   const head = await gitHead(root);
   const force = Boolean(args.force);
 
-  const gateCtx: GateContext = {
+  const initCtx: GateContext = {
     liveRoot: root,
     reader,
     writeAt,
@@ -86,7 +90,7 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
   // repository init has already stamped, and returning early would leave the
   // poisoned row live forever. The scan is one store read and five regexes per
   // row; writes happen only on a hit.
-  const retag = await retagQuarantinedRows(gateCtx);
+  const retag = await retagQuarantinedRows(initCtx);
 
   // The stamp is read from (and written to) a file named for the repository
   // identity key, never from a row a model could write. The write target
@@ -152,6 +156,8 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
   let written = 0;
   let collapsed = 0;
   let blocked = 0;
+  let staleCommands = 0;
+  const previous = await previousCommands(scripts, scope, initCtx);
   // Promoted rows whose write_promoted audit line fell (the
   // fault must be visible to every writer, bookkeeping included).
   let unaudited = 0;
@@ -162,6 +168,11 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
     // directory basename and the command comes from the manifest — so they get
     // the same scan. A match is still stored, tagged `quarantine`, and
     // withheld from recall and injection.
+    const priorCommands = previous.get(s) ?? [];
+    const priorCommand = priorCommands.at(-1);
+    const gateCtx = priorCommand
+      ? { ...initCtx, supersedesTs: priorCommand }
+      : initCtx;
     const outcome = await runWriteGate(
       quarantineCandidate({
         type: "pattern",
@@ -176,6 +187,18 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
       if (outcome.evidenceError !== undefined) unaudited++;
     } else if (outcome.action === "collapsed") collapsed++;
     else blocked++;
+
+    // An interrupted retirement can leave the replacement already stored.
+    const successor =
+      outcome.action === "promoted" ? outcome.ts : outcome.collapsedWith;
+    if (!successor) continue;
+    for (const ts of priorCommands) {
+      const retired = await markSuperseded(ts, {
+        superseded_by: successor,
+        reason: "init",
+      }).catch(() => false);
+      if (!retired) staleCommands++;
+    }
   }
 
   // The stamp is bookkeeping about this run, not a claim for the model to read,
@@ -196,6 +219,7 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
       collapsed,
       blocked,
       unaudited,
+      stale_commands: staleCommands || undefined,
       stamp: stampError ? "-" : stampTs,
       stamp_error: stampError,
       // A migration that copied the row but could not retire it.
@@ -231,6 +255,7 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
     collapsed,
     blocked,
     unaudited,
+    staleCommands,
     retag,
   };
 }

@@ -111,7 +111,7 @@ function readStampFile(key: string): InitStamp | null {
  * day files, so the row's own day is not enough — the following day has to be
  * read too, or that migration is silently lost every night around midnight.
  */
-function auditDays(ts: string): string[] {
+export function auditDays(ts: string): string[] {
   const day = /^(\d{4}-\d{2}-\d{2})T/.exec(ts)?.[1];
   if (!day) return [];
   const next = new Date(`${day}T12:00:00.000Z`);

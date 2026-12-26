@@ -51,6 +51,9 @@ export function formatInit(s: InitSummary): string {
       (s.unaudited ? `, ${s.unaudited} without an audit line` : "") +
       stamp +
       migrated,
+    s.staleCommands
+      ? `Could not retire ${s.staleCommands} old script command(s). Run /repo-init force to retry.`
+      : "",
     retireFault,
     repair.trimStart(),
   ]

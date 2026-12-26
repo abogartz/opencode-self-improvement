@@ -8,7 +8,7 @@
 // path ever consumed the index, and spawning a pinned third-party binary in
 // the user's repository was a supply-chain surface with no consumer.
 import { join } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { readTextFile } from "../core/runtime/fs.ts";
 import { runCommandSync } from "../core/runtime/proc.ts";
 
@@ -67,12 +67,41 @@ async function readText(root: string, file: string): Promise<string | null> {
 
 // A script key becomes the command a later session is told to run, so it may
 // only be an identifier: no whitespace and no shell metacharacter can survive
-// into `npm run <key>`. `:` and `.` are allowed because `test:ci` and
+// into the run command. `:` and `.` are allowed because `test:ci` and
 // `lint.fix` are ordinary npm keys (this is wider than literal
 // `[A-Za-z0-9_-]+`, which would drop them; the rejection this ticket is about —
 // `test && echo SYNTHETIC` — is rejected either way). Make/Just targets use the
 // narrower class already, and a Make target cannot contain `:` in any case.
 const SCRIPT_KEY = /^[A-Za-z0-9_.:-]+$/;
+
+const LOCKFILES = {
+  bun: ["bun.lock", "bun.lockb"],
+  pnpm: ["pnpm-lock.yaml"],
+  yarn: ["yarn.lock"],
+  npm: ["package-lock.json", "npm-shrinkwrap.json"],
+};
+
+export const packageRunners = Object.keys(LOCKFILES);
+
+function packageRunner(root: string, declared: unknown): string {
+  // Only a known executable can reach the command. A version or Corepack
+  // integrity suffix belongs to the declaration, never to the shell.
+  if (typeof declared === "string") {
+    const name = /^([a-z]+)(?:@[0-9][\w.+-]*)?$/.exec(declared)?.[1];
+    if (name && packageRunners.includes(name)) return name;
+  }
+  const families = Object.entries(LOCKFILES).filter(([, names]) =>
+    names.some((file) => {
+      try {
+        return statSync(join(root, file), { throwIfNoEntry: false })?.isFile();
+      } catch {
+        return false;
+      }
+    }),
+  );
+  const [first, second] = families;
+  return first && !second ? first[0] : "npm";
+}
 
 async function detectPackageScripts(
   root: string,
@@ -87,12 +116,17 @@ async function detectPackageScripts(
     return;
   }
   if (!pkg.scripts || typeof pkg.scripts !== "object") return;
+  const runner = packageRunner(root, pkg.packageManager);
   const seen = new Set<string>();
   for (const name of Object.keys(pkg.scripts as Record<string, unknown>)) {
     if (seen.has(name) || !isNotable(name.toLowerCase())) continue;
     if (!SCRIPT_KEY.test(name)) continue; // crafted key: skip the record
     seen.add(name);
-    records.push({ key: name, cmd: `npm run ${name}`, source: "package.json" });
+    records.push({
+      key: name,
+      cmd: `${runner} run ${name}`,
+      source: "package.json",
+    });
   }
 }
 
