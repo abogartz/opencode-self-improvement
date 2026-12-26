@@ -3,6 +3,8 @@
 // the /memory TUI panel reads the same files). Also /memory-report command
 // install parity.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createStatusRefresh } from "../../src/adapters/opencode/tui/refresh.ts";
+import { readStatus as readSnapshot } from "../../src/status/index.ts";
 import {
   mkdirSync,
   mkdtempSync,
@@ -114,6 +116,139 @@ const payload = (over: Partial<StatusPayload> = {}): StatusPayload => ({
 });
 
 describe("status files", () => {
+  test("home keeps the global count but never borrows a session badge", async () => {
+    await writeStatus(payload());
+    let visible: StatusPayload | null = null;
+    let size: number | undefined;
+    const view = createStatusRefresh({
+      read: readSnapshot,
+      readBlocked: async () => [],
+      status: (value) => {
+        visible = value;
+      },
+      storeSize: (value) => {
+        size = value;
+      },
+      blocked() {},
+      clearBlocked() {},
+    });
+    await view.refresh();
+    expect(size).toBe(3);
+    expect(visible).toBeNull();
+    await view.select("ses_x");
+    expect(visible).toMatchObject({ sessionID: "ses_x", blockChars: 70 });
+    const pending = view.select("ses_missing");
+    expect(visible).toBeNull();
+    await pending;
+    expect(visible).toBeNull();
+    await view.select("ses_x");
+    await view.select(undefined);
+    expect(visible).toBeNull();
+    expect((await readSnapshot())?.sessionID).toBe("ses_x");
+  });
+
+  test("late status and blocked reads cannot publish after switching sessions", async () => {
+    await writeStatus(payload());
+    const old = await readSnapshot("ses_x");
+    if (!old) throw new Error("missing fixture");
+    const delayed = Promise.withResolvers<typeof old>();
+    const started = Promise.withResolvers<void>();
+    const rows = Promise.withResolvers<[]>();
+    let commits = 0;
+    let visible: StatusPayload | null = null;
+    const view = createStatusRefresh({
+      read: (sid) => (sid === "ses_x" ? delayed.promise : readSnapshot(sid)),
+      readBlocked: async (sid) => {
+        if (sid === "ses_y") {
+          return rows.promise;
+        }
+        return [];
+      },
+      status: (value) => {
+        visible = value;
+        if (value?.sessionID === "ses_y") started.resolve();
+      },
+      storeSize() {},
+      blocked() {
+        commits++;
+      },
+      clearBlocked() {},
+    });
+    await writeStatus(payload({ sessionID: "ses_y", blockChars: 15 }));
+    const x = view.select("ses_x");
+    const y = view.select("ses_y");
+    await started.promise;
+    delayed.resolve(old);
+    await x;
+    expect(visible).toMatchObject({ sessionID: "ses_y", blockChars: 15 });
+    await view.select(undefined);
+    rows.resolve([]);
+    await y;
+    expect(commits).toBe(1);
+    expect(visible).toBeNull();
+  });
+
+  test("polls let pending rows land and disposal invalidates both reads", async () => {
+    await writeStatus(payload());
+    const first = Promise.withResolvers<[]>();
+    const second = Promise.withResolvers<[]>();
+    const pending = [first.promise, second.promise];
+    const snapshot = await readSnapshot("ses_x");
+    const status = Promise.withResolvers<typeof snapshot>();
+    let rows = 0;
+    let figures = 0;
+    let size: number | undefined;
+    const view = createStatusRefresh({
+      read: (sid) => (sid ? status.promise : Promise.resolve(snapshot)),
+      readBlocked: () => pending.shift() ?? Promise.resolve([]),
+      status: (value) => {
+        if (value) figures++;
+      },
+      storeSize: (value) => {
+        size = value;
+      },
+      blocked: () => {
+        rows++;
+      },
+      clearBlocked() {},
+    });
+    const a = view.select("ses_x");
+    const b = view.refresh();
+    first.resolve([]);
+    await first.promise;
+    expect(rows).toBe(1);
+    expect(size).toBe(3);
+    view.dispose();
+    second.resolve([]);
+    status.resolve(snapshot);
+    await Promise.all([a, b]);
+    expect(rows).toBe(1);
+    expect(figures).toBe(0);
+  });
+
+  test("switching views does not replay historical blocked-write toasts", async () => {
+    const notices: string[] = [];
+    let ts = "first";
+    const view = createStatusRefresh({
+      read: async () => null,
+      readBlocked: async (sid) => [{ sid: sid ?? "", ts, reason: "blocked" }],
+      status() {},
+      storeSize() {},
+      blocked: (_rows, _sid, fresh) => {
+        notices.push(...fresh.map((row) => row.ts));
+      },
+      clearBlocked() {},
+    });
+    await view.select("ses_a");
+    await view.select("ses_b");
+    await view.select("ses_a");
+    expect(notices).toEqual([]);
+    ts = "second";
+    await view.refresh();
+    await view.refresh();
+    expect(notices).toEqual(["second"]);
+  });
+
   test("round-trip write/read (global latest + per-session)", async () => {
     await writeStatus(payload());
     const got = await readStatus();

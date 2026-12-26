@@ -12,6 +12,7 @@ import { watch, type FSWatcher } from "node:fs";
 import { For, Show, createSignal } from "solid-js";
 import { Plugin, usePlugin } from "@opencode/plugin/tui";
 import type { PanelInput } from "@opencode/plugin/tui/context";
+import { createStatusRefresh } from "./refresh.ts";
 import {
   assertAdapterApiVersion,
   memoryStatusPaths,
@@ -58,11 +59,11 @@ export default Plugin.define({
     assertAdapterApiVersion("0.1.0");
     const notifyBlocked = context.options?.notifyBlocked !== false;
     const [status, setStatus] = createSignal<StatusPayload | null>(null);
-    const [blocked, setBlocked] = createSignal<BlockedRow[]>([]);
-    let seenBlockKeys: Set<string> | null = null; // null until first poll (no startup toast storm)
-    // The session whose status file we render. Fed by slot inputs (the
-    // prompt.footer receives the active session; the panel its own).
-    let activeSid: string | undefined;
+    const [blocked, setBlocked] = createSignal<{
+      sid?: string;
+      rows: BlockedRow[];
+    }>({ rows: [] });
+    const [storeSize, setStoreSize] = createSignal<number>();
 
     // Dot colors: theme semantic colors when the host provides them, stable
     // hex fallbacks otherwise. Resolved once per setup.
@@ -85,41 +86,48 @@ export default Plugin.define({
     // check, and runtime reads style.fg/style.bg.
     const spanStyle = (fg: string): { fg?: string } => ({ fg });
 
-    const refresh = async (sid?: string): Promise<void> => {
-      if (sid !== undefined) activeSid = sid;
-      setStatus(await readStatus(activeSid));
-      // #306: the blocked list follows evidence visibility. The terminal
-      // process owns no session→repo map (the server binds sessions in its
-      // own process), so resolve the active session's repository from its
-      // root — same machine, same resolveRepo hash the server stamped the
-      // line with. Unknown root fails closed to global-only.
-      let rootDir: string | undefined;
-      try {
-        rootDir = activeSid ? context.data.session.root(activeSid) : undefined;
-      } catch {
-        rootDir = undefined; // an unknown session has no repository here
-      }
-      const rows = await readBlockedWrites({
-        limit: 8,
-        directory: rootDir,
-        sessionID: activeSid,
-      });
-      setBlocked(rows);
-      const keys = new Set(rows.map((r) => `${r.ts}|${r.reason}`));
-      if (notifyBlocked && seenBlockKeys) {
-        for (const r of rows) {
-          if (seenBlockKeys.has(`${r.ts}|${r.reason}`)) continue;
-          context.ui.toast.show({
-            title: "memory blocked",
-            message: `${r.reason} — run /memory for the reason list`,
-            variant: "warning",
-            duration: 6000,
-            sessionID: r.sid,
-          });
+    const { refresh, select, dispose } = createStatusRefresh({
+      read: readStatus,
+      status: setStatus,
+      storeSize: setStoreSize,
+      clearBlocked() {
+        setBlocked({ rows: [] });
+      },
+      readBlocked(activeSid) {
+        // The blocked list follows evidence visibility. The terminal
+        // process owns no session→repo map (the server binds sessions in its
+        // own process), so resolve the active session's repository from its
+        // root — same machine, same resolveRepo hash the server stamped the
+        // line with. Unknown root fails closed to global-only.
+        let rootDir: string | undefined;
+        try {
+          rootDir = activeSid
+            ? context.data.session.root(activeSid)
+            : undefined;
+        } catch {
+          rootDir = undefined; // an unknown session has no repository here
         }
-      }
-      seenBlockKeys = keys;
-    };
+        return readBlockedWrites({
+          limit: 8,
+          directory: rootDir,
+          sessionID: activeSid,
+        });
+      },
+      blocked(rows, sid, fresh) {
+        setBlocked({ sid, rows });
+        if (notifyBlocked) {
+          for (const r of fresh) {
+            context.ui.toast.show({
+              title: "memory blocked",
+              message: `${r.reason} — run /memory for the reason list`,
+              variant: "warning",
+              duration: 6000,
+              sessionID: r.sid,
+            });
+          }
+        }
+      },
+    });
     void refresh();
 
     // ---- live updates ---------------------------------------------------------
@@ -182,10 +190,7 @@ export default Plugin.define({
       render: (input) => {
         // Session switches re-render this slot: adopt the new sid and poll
         // once immediately so the badge does not wait up to POLL_MS.
-        if (input.sessionID !== undefined && input.sessionID !== activeSid) {
-          activeSid = input.sessionID;
-          void refresh();
-        }
+        void select(input.sessionID);
         const s = status();
         if (!s) return <text fg={context.theme.text.base}>mem -</text>;
         const rate = cacheRate(s.measured);
@@ -200,10 +205,10 @@ export default Plugin.define({
     context.ui.slot({
       append: "home.footer.status",
       render: () => {
-        const s = status();
+        const active = storeSize();
         return (
           <text fg={context.theme.text.base}>
-            {s ? `mem ${s.store.active}` : "mem -"}
+            {active !== undefined ? `mem ${active}` : "mem -"}
           </text>
         );
       },
@@ -216,9 +221,9 @@ export default Plugin.define({
         <Show when={panel.name === PANEL}>
           <MemoryPanel
             panel={panel}
-            refresh={refresh}
-            status={status()}
-            blocked={blocked()}
+            refresh={(sid) => select(sid) ?? refresh()}
+            status={status()?.sessionID === panel.sessionID ? status() : null}
+            blocked={blocked().sid === panel.sessionID ? blocked().rows : []}
           />
         </Show>
       ),
@@ -254,6 +259,7 @@ export default Plugin.define({
     });
 
     return () => {
+      dispose();
       clearInterval(timer);
       if (pendingTimer) clearTimeout(pendingTimer);
       for (const w of [rootWatcher, dirWatcher, evWatcher]) {
