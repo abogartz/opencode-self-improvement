@@ -24,6 +24,7 @@ import {
   sharedConcepts,
 } from "../../src/recall/gate.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
+import { scoreMemories } from "../../src/recall/score.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
 import { loadPlugin } from "../harness.ts";
 import { removeStore } from "../helpers/remove-store.ts";
@@ -223,6 +224,7 @@ describe("memory_recall with the gate", () => {
           content: m.content,
           status: m.status,
           kw: m.kw?.join(","),
+          files: m.files?.join(","),
         })}\n`,
       );
     });
@@ -294,6 +296,119 @@ describe("memory_recall with the gate", () => {
           { budget: 300 },
         );
         expect(block).toBe("");
+      }
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
+  test("relevance modifiers neither raise the threshold nor supply a second match", async () => {
+    const command = mem("Run tests with bun test.");
+    const block = mem(
+      "The relevant block is capped at 1200 characters and files are matched by path.",
+      { ts: "2026-01-02T00:00:00.000Z" },
+    );
+    seed(command, block);
+    const loaded = await loadPlugin(root);
+    try {
+      for (const [prompt, row, expected] of [
+        ["fix tests", command, true],
+        ["fix relevant tests", command, true],
+        ["fix RELEVANCE tests", command, true],
+        [
+          "Read the necessary files and explain how retries should behave here.",
+          block,
+          false,
+        ],
+        [
+          "Read the relevant files and explain how retries should behave here.",
+          block,
+          false,
+        ],
+        ["Why is the relevant block capped at 1200 characters?", block, true],
+      ] as const) {
+        expect(admitsRow(row, queryConcepts(prompt))).toBe(expected);
+        expect(scoreMemories(prompt, [row], 1).includes(row)).toBe(expected);
+        const out = await loaded.tool.memory_recall!.execute({ query: prompt });
+        expect(out.includes(row.content)).toBe(expected);
+      }
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
+  test("literal relevance questions keep their subject with or without an alias", async () => {
+    const subject = mem("Relevance cutoff controls recall.");
+    const alias = mem("Nightly canary check", { kw: ["relevance"] });
+    seed(subject, alias);
+    const loaded = await loadPlugin(root);
+    try {
+      for (const prompt of [
+        "what is relevance",
+        "What is relevance?",
+        "relevant relevance",
+      ]) {
+        const out = await loaded.tool.memory_recall!.execute({ query: prompt });
+        for (const row of [subject, alias]) {
+          expect(out).toContain(row.content);
+          expect(scoreMemories(prompt, [row], 1)).toEqual([row]);
+        }
+      }
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
+  test("modifiers do not change ranking or remove a punctuated exact alias", async () => {
+    const command = mem("Run tests with bun test.");
+    const distractor = mem("Old relevant tests, now (removed): elsewhere.");
+    const alias = mem("Use database three", { kw: ["redis"] });
+    seed(command, distractor, alias);
+    const loaded = await loadPlugin(root);
+    try {
+      for (const query of [
+        "fix tests",
+        "fix relevant tests",
+        "fix relevant, tests",
+        "fix (relevant) tests",
+        "fix relevant: tests",
+      ]) {
+        expect(
+          await loaded.tool.memory_recall!.execute({ query, limit: 1 }),
+        ).toContain(command.content);
+      }
+      expect(
+        await loaded.tool.memory_recall!.execute({
+          query: "inspect redis, relevant",
+        }),
+      ).toContain(alias.content);
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
+  test("literal aliases, identifiers and file keys retain relevance terms", async () => {
+    const row = mem("Nightly canary check", {
+      kw: ["relevance"],
+      files: ["src/relevant.ts"],
+    });
+    seed(row);
+    expect(scoreMemories("src/relevant.ts", [row], 1)).toEqual([row]);
+    expect(queryConcepts("inspect relevance_index")).toContain(
+      "relevance_index",
+    );
+    const loaded = await loadPlugin(root);
+    try {
+      for (const query of [
+        "src/relevant.ts",
+        "relevance",
+        "inspect relevance",
+        "inspect relevance locally",
+        "inspect relevance locally tomorrow",
+      ]) {
+        expect(await loaded.tool.memory_recall!.execute({ query })).toContain(
+          row.content,
+        );
       }
     } finally {
       await loaded.cleanup();

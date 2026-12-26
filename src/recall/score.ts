@@ -161,9 +161,39 @@ export function fileKeyMatches(
   return false;
 }
 
+// Drop standalone modifiers only when there is another subject. Keep
+// identifiers such as relevant.ts and literal questions like "what is relevance".
+export function proseQuery(term: string): string {
+  const ids = queryIdentifiers(term);
+  if (!ids.some(isRelevanceModifier)) return term;
+  const hasSubject = ids.some(
+    (id) =>
+      !isRelevanceModifier(id) &&
+      words(id).some((w) => !QUERY_STOPWORDS.has(w)),
+  );
+  // Explicit recall ranks whitespace-delimited terms. Don't leave a comma
+  // or parentheses behind as a separate ranking term.
+  return term.replace(/\S+/g, (part) => {
+    const tokens = queryIdentifiers(part);
+    if (tokens.length === 1 && isRelevanceModifier(tokens[0]!))
+      return hasSubject ? "" : tokens[0]!.replace(/\.+$/, "");
+    return hasSubject
+      ? part.replace(IDENTIFIER, (id) => (isRelevanceModifier(id) ? " " : id))
+      : part;
+  });
+}
+
+export function queryIdentifiers(term: string): string[] {
+  return term.match(IDENTIFIER) ?? [];
+}
+
+export function isRelevanceModifier(id: string): boolean {
+  return /^(?:relevant|relevance)\.*$/i.test(id);
+}
+
 function queryConcepts(term: string): string[][] {
   const groups: string[][] = [];
-  for (const id of term.match(IDENTIFIER) ?? []) {
+  for (const id of queryIdentifiers(proseQuery(term))) {
     // A path identifier carries the prose tokens AS WELL AS its boundary
     // suffixes: prose matching is untouched, and the suffixes are what let a
     // row keyed to a bare basename surface under a longer query path.

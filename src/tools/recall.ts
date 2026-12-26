@@ -17,7 +17,7 @@ import type { Memory } from "../store/model/memory.ts";
 import { RecallArgs, validated } from "./schema.ts";
 import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
-import { fileKeyMatches } from "../recall/score.ts";
+import { fileKeyMatches, proseQuery } from "../recall/score.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
 import { modelFacingRows } from "../recall/select.ts";
 import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
@@ -64,6 +64,7 @@ export const register: ToolRegister = (editor, deps) => {
         if (args.query) {
           const gate = gateEnabled();
           const concepts = gate ? queryConcepts(args.query) : [];
+          const rankingQuery = gate ? proseQuery(args.query) : args.query;
           const aliases = exactAliasMatches(args.query, concepts, results);
           results = results
             .map((m) => {
@@ -72,7 +73,7 @@ export const register: ToolRegister = (editor, deps) => {
                 m,
                 fileMatch,
                 score: Math.max(
-                  scoreMemory(m, args.query!),
+                  scoreMemory(m, rankingQuery),
                   aliases.has(m) ? 1 : 0,
                   fileMatch ? 1 : 0,
                 ),
