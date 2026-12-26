@@ -7,15 +7,18 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
 import {
+  normalizeRemote,
   rememberSessionDir,
   resetSessionScopes,
   resolveRepo,
@@ -173,6 +176,85 @@ describe.skipIf(foldsCase)(
     });
   },
 );
+
+function git(cwd: string, ...args: string[]) {
+  const result = Bun.spawnSync(["git", ...args], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  return result.stdout.toString().trim();
+}
+
+test("local Git origins respect the filesystem and isolate recall across case siblings", async () => {
+  const upper = join(root, "Team", "app.git");
+  const lower = join(root, "team", "app.git");
+  git(root, "init", "-q", "--bare", upper);
+  if (!foldsCase) git(root, "init", "-q", "--bare", lower);
+  const clone = (origin: string, name: string) => {
+    const path = join(root, name);
+    git(root, "clone", "-q", origin, path);
+    return resolveRepo(path);
+  };
+  const owner = clone(upper, "first");
+  const other = clone(lower, "second");
+  const peer = clone(upper, "another");
+  const content =
+    "Cobalt canary release checklist belongs to the upper workspace";
+  setRepoScope(owner);
+  await appendMemory({ type: "learning", scope: "build", content });
+  setRepoScope(peer);
+  expect(await relevantKnowledge(content, 5)).toContain(content);
+  expect(peer.key).toBe(owner.key);
+  setRepoScope(other);
+  const visible = (await relevantKnowledge(content, 5)).includes(content);
+  expect(visible).toBe(foldsCase);
+  const old = hash(
+    normalizeRemote(git(owner.path, "remote", "get-url", "origin")),
+  );
+  if (foldsCase) {
+    expect(other.key).toBe(owner.key);
+    expect(owner.key).toBe(old);
+    renameSync(upper, upper + ".offline");
+    expect(resolveRepo(owner.path).key).toBe(old);
+    return;
+  }
+  expect(owner.key).not.toBe(other.key);
+  for (const scope of [owner, other]) {
+    expect(scope.key).not.toBe(old);
+    expect(isVisibleTo({ repo: old }, { kind: "repo", scope })).toBe(false);
+    expect(
+      isVisibleTo({ repo: old, repoPath: owner.path }, { kind: "repo", scope }),
+    ).toBe(scope === owner);
+  }
+  expect(clone(upper.slice(0, -4), "short-name").key).toBe(owner.key);
+  if (process.platform !== "win32") {
+    mkdirSync(join(root, "Team", "child"));
+    symlinkSync(join(root, "Team", "child"), join(peer.path, "link"), "dir");
+    git(root, "init", "-q", "--bare", join(peer.path, "app.git"));
+    git(peer.path, "remote", "set-url", "origin", "link/../app.git");
+    expect(resolveRepo(peer.path).key).toBe(owner.key);
+    const fileLink = pathToFileURL(peer.path).href + "/link/../app.git";
+    git(peer.path, "remote", "set-url", "origin", fileLink);
+    git(peer.path, "ls-remote", "origin");
+    expect(resolveRepo(peer.path).key).toBe(owner.key);
+    for (const part of ["C#", "C?"]) {
+      const bare = join(root, part, "app.git");
+      git(root, "init", "-q", "--bare", bare);
+      const url = pathToFileURL(root).href + "/" + part + "/app.git";
+      git(peer.path, "remote", "set-url", "origin", url);
+      git(peer.path, "ls-remote", "origin");
+      expect(resolveRepo(peer.path).key).toBe(clone(bare, "work-" + part).key);
+    }
+  }
+  git(peer.path, "remote", "set-url", "origin", "../Team/app.git");
+  expect(resolveRepo(peer.path).key).toBe(owner.key);
+  git(peer.path, "remote", "set-url", "origin", pathToFileURL(upper).href);
+  expect(resolveRepo(peer.path).key).toBe(owner.key);
+  git(peer.path, "remote", "set-url", "origin", pathToFileURL(lower).href);
+  expect(resolveRepo(peer.path).key).toBe(other.key);
+});
 
 test("remote-derived keys still share rows and evidence between real clone directories", async () => {
   const dirs = [join(root, "clone-one"), join(root, "clone-two")];

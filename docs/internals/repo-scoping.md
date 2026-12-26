@@ -12,6 +12,19 @@ The README states the rule; this is the boundary detail.
 
 Legacy whole-path-lowercased hashes accompanied by `repoPath` are matched to that directory (including real aliases), so a distinct case-sensitive sibling cannot inherit its memories or evidence. Remote-derived identities still share across clones. Stamps without `repoPath` retain key-only matching; their historical identity source cannot be recovered from the key alone.
 
+### Local Git origins
+
+On a case-sensitive filesystem, clones of the same local Git origin share
+new rows by the origin's canonical path. `Team/app.git` and `team/app.git`
+are separate. Relative paths resolve from the checkout. Hosted remotes and
+case-insensitive local paths keep their existing key rules.
+
+Older versions lowercased local origins before computing a key. Both spellings
+now get fresh keys on case-sensitive filesystems. No rows are moved or rewritten.
+A checkout can still read its own historical rows by their stored `repoPath`.
+A different clone cannot inherit them through the old shared key alone. Review
+older rows in their original checkout before deliberately saving them elsewhere.
+
 ## Who sees what
 
 Injection, recall, the frontier block, compaction, `memory_forget` and decay only see the current repo plus global rows, resolved from the calling session's identity at flow entry. A session that reaches a plugin instance is bound to that instance's own workspace on first contact — in a process hosting several workspaces, one session never borrows the repository some other workspace's setup left behind. A session whose repository cannot be resolved at all sees global rows only; "unknown" is never "everything".
