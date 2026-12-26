@@ -73,6 +73,8 @@ is the map. A new document anywhere under `docs/` must gain a line below —
 
 ## Developing the plugin
 
+- [Writing for readers](STYLE.md) — contributors: how to introduce terms,
+  check claims and show readers what to do first.
 - [External adapter API](reference/adapter-api.md) — adapter authors: the public
   setup entry point, host types, package installation and compatibility limits.
 - [Host interface and reference implementation](internals/host-contract.md) —
