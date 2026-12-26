@@ -18,6 +18,9 @@ export const register: ToolRegister = (editor, deps) => {
         "Retire stale open threads (status=open older than olderThanDays) by superseding them — never deleting; rows stay recoverable via memory_undo. DRY RUN BY DEFAULT: without an explicit dryRun=false this only LISTS what would retire and mutates nothing (fail-closed). A real run snapshots every affected file before the first mutation.",
       async execute(args, context): Promise<{ content: string }> {
         const { sid } = toolIds(context);
+        await deps.bindSessionIdentity(sid);
+        if (args.dryRun === false && deps.awaitingStandIn(sid))
+          return deps.refuseOwnerlessWrite(sid, "decay");
         const evidenceContext = captureEvidenceContext(sid);
         const days =
           Number(args.olderThanDays) > 0 ? Number(args.olderThanDays) : 14;

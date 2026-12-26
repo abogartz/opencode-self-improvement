@@ -765,7 +765,7 @@ export function configureAutoCapture(
         // mined rows belong to, and rows with no owner are exactly what the
         // store refuses. Skip BEFORE the model call — no tokens spent on a
         // capture that cannot be stored — and leave the reason in evidence.
-        if (!writeTarget(sid).ok) {
+        if (!(captureGate.writeAt ?? writeTarget(sid)).ok) {
           await recordBestEffort(
             "auto_capture_refused",
             { session: sid, trigger, ...(modelTag ? { model: modelTag } : {}) },

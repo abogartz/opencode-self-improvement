@@ -28,6 +28,8 @@ export const register: ToolRegister = (editor, deps) => {
           // do; the day file is shared and a wrong reader is a write
           // into another repository's history.
           await bindSessionIdentity(sid);
+          if (deps.awaitingStandIn(sid))
+            return deps.refuseOwnerlessWrite(sid, "undo");
           const res = await restoreSnapshot(
             args.snapshot,
             memoryRoot(),

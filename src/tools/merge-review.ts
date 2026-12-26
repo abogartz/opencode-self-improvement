@@ -33,6 +33,8 @@ export const register: ToolRegister = (editor, deps) => {
         // instance sees for a session — resolve it like the write tools do
         // before the Reader below partitions the seats.
         await bindSessionIdentity(sid);
+        if (deps.awaitingStandIn(sid))
+          return deps.refuseOwnerlessWrite(sid, "merge_review");
         if (!args.loser || !args.survivor || !args.reason) {
           return {
             content:

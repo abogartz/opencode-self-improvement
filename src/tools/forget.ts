@@ -19,6 +19,8 @@ export const register: ToolRegister = (editor, deps) => {
         // captures the Reader, so an unseen serve-host session is partitioned
         // by its own repository, not the instance's provisional binding.
         await bindSessionIdentity(sid);
+        if (deps.awaitingStandIn(sid))
+          return deps.refuseOwnerlessWrite(sid, "forget");
         const res = await pruneMemory(args.scope, args.type, args.reason, sid);
         if (res.error)
           return {

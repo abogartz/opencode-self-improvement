@@ -112,6 +112,7 @@ async function setupAttributedMemory(
   const {
     useRegisteredDirectories,
     gateContext,
+    awaitingStandIn,
     ownerlessWriter,
     refuseOwnerlessWrite,
     toolIds,
@@ -174,6 +175,7 @@ async function setupAttributedMemory(
     registerMemoryTools(editor, {
       toolIds,
       bindSessionIdentity,
+      awaitingStandIn,
       ownerlessWriter,
       refuseOwnerlessWrite,
       gateContext,

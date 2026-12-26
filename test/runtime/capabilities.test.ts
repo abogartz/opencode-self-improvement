@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { formatLine } from "../../src/core/logfmt/format.ts";
 import { join } from "node:path";
 import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import { resolveRepo, sessionDirFirm } from "../../src/identity/repokey.ts";
@@ -416,6 +417,117 @@ for (const first of ["answers", "fails", "finds nothing"] as const) {
         resolveRepo(own).path,
       ]);
       expect(sessionDirFirm("writer")).toBe(own);
+    } finally {
+      answer.resolve(own);
+      await runtime.dispose();
+    }
+  });
+}
+
+for (const change of ["removed", "replaced"] as const) {
+  test(`a pending ${change} session method cannot send a write to the setup repository`, async () => {
+    const sid = `writer-${change}`;
+    const setup = join(store.root, "setup");
+    const own = join(store.root, "own");
+    mkdirSync(setup);
+    mkdirSync(own);
+    const d = new TestHost("early", {
+      directory: setup,
+      options: { autoCapture: true },
+    });
+    const started = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<string>();
+    const port = d.host.tools.directories;
+    port.fromSession = async () => {
+      started.resolve();
+      return answer.promise;
+    };
+    const register = d.host.lifecycle.register;
+    d.host.lifecycle.register = async (handlers) => {
+      const registration = await register(handlers);
+      handlers.identity({ sessionID: sid });
+      await started.promise;
+      if (change === "removed") delete port.fromSession;
+      else port.fromSession = async () => undefined;
+      return registration;
+    };
+    const runtime = await d.start();
+    try {
+      const remember = () =>
+        d.invoke(sid, "memory_remember", {
+          type: "context",
+          scope: "archive",
+          status: "open",
+          content:
+            "The archive rollout will evaluate retention policies before the next deployment.",
+        });
+      const result = await remember();
+      expect(result.content).toContain("no resolvable repository");
+      expect(await loadAll()).toHaveLength(0);
+      const repo = resolveRepo(setup);
+      const ts = new Date(Date.now() - 30 * 86_400_000).toISOString();
+      mkdirSync(store.memoryDir, { recursive: true });
+      writeFileSync(
+        join(store.memoryDir, `${ts.slice(0, 10)}.logfmt`),
+        formatLine({
+          ts,
+          type: "context",
+          scope: "planning",
+          status: "open",
+          content: "Keep the rollout plan with the deployment checklist.",
+          repo: repo.key,
+          repoPath: repo.path,
+        }) + "\n",
+      );
+      const decay = await d.invoke(sid, "memory_decay", { dryRun: false });
+      expect((await loadAll())[0]?.superseded_by).toBeUndefined();
+      expect(decay.content).toContain("no resolvable repository");
+      const forgotten = await d.invoke(sid, "memory_forget", {
+        type: "context",
+        scope: "planning",
+        reason: "obsolete",
+      });
+      expect(await loadAll()).toHaveLength(1);
+      expect(forgotten.content).toContain("no resolvable repository");
+      const restore = await d.invoke(sid, "memory_undo", {
+        snapshot: "snapshot.jsonl",
+      });
+      expect(restore.content).toContain("no resolvable repository");
+      const merge = await d.invoke(sid, "memory_merge_review", {
+        loser: "a",
+        survivor: "b",
+        reason: "duplicate",
+      });
+      expect(merge.content).toContain("no resolvable repository");
+      let capture: Promise<void> | undefined;
+      await d.emit("compact", {
+        sessionID: sid,
+        transcript: [
+          {
+            role: "user",
+            text: "Verify the archived deployment checklist and retention policy before publication. ".repeat(
+              5,
+            ),
+          },
+        ],
+        captureStarted: (work) => {
+          capture = work;
+        },
+      });
+      expect(capture).toBeDefined();
+      await capture;
+      expect(d.generation.calls).toHaveLength(0);
+      expect(
+        readEvidenceLog().some((row) => row.ev === "auto_capture_refused"),
+      ).toBe(true);
+      answer.resolve(own);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await remember();
+      expect(
+        (await loadAll())
+          .filter((row) => row.scope === "archive")
+          .map((row) => row.repoPath),
+      ).toEqual([resolveRepo(own).path]);
     } finally {
       answer.resolve(own);
       await runtime.dispose();
