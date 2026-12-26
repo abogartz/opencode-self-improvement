@@ -17,13 +17,7 @@
 //
 // History and measurements: docs/adr/0001.
 import type { Memory } from "../store/model/memory.ts";
-import {
-  LONG_QUERY_TOKENS,
-  isPathLike,
-  pathTokens,
-  QUERY_STOPWORDS,
-  words,
-} from "./score.ts";
+import { LONG_QUERY_TOKENS, QUERY_STOPWORDS, words } from "./score.ts";
 
 export const GATE_ENV = "OPENCODE_MEMORY_QUERY_GATE";
 
@@ -48,7 +42,7 @@ export function gateEnabled(
 /**
  * The prose text a recall query is matched against: type, scope, content and
  * keyword aliases, lower-cased. File references use the normalized file-key
- * channel in score.ts instead of literal substring matching.
+ * channel in file-match.ts instead of literal substring matching.
  */
 function recallProseRaw(m: Memory): string {
   const kw = m.kw?.length ? ` ${m.kw.join(" ")}` : "";
@@ -74,17 +68,9 @@ const WORD = /[^a-z0-9_]+/;
  */
 export function queryConcepts(query: string): string[] {
   const out: string[] = [];
-  for (const id of query.toLowerCase().match(/[a-z0-9_.\\/+\[\]-]+/g) ?? []) {
-    // A path identifier carries its WORD tokens AS WELL AS the boundary
-    // suffixes — the file-key channel the injection scorer uses — so a path
-    // query keeps every base admission and gains the suffix reach.
-    const toks = isPathLike(id)
-      ? [...id.split(WORD), ...pathTokens(id)]
-      : id.split(WORD);
-    for (const t of toks)
-      if (t.length > 2 && !QUERY_STOPWORDS.has(t) && !out.includes(t))
-        out.push(t);
-  }
+  for (const w of query.toLowerCase().split(WORD))
+    if (w.length > 2 && !QUERY_STOPWORDS.has(w) && !out.includes(w))
+      out.push(w);
   return out;
 }
 
@@ -98,13 +84,8 @@ export function rowConcepts(m: Memory): Set<string> {
   // concept — so the WORD split (underscore inside, everything else a
   // separator) is unioned back in. Both sides keep their length floor, so
   // `build2837` still shares nothing with `283` and admission stays word-level.
-  // The files part rides the suffix channel (pathTokens): a row keyed to
-  // src/alpha.ts shares nothing with a src/other.ts query, while a query
-  // naming a longer path still reaches the row through its basename suffix.
   const out = new Set(words(recallProseRaw(m)));
-  for (const w of recallProseRaw(m).toLowerCase().split(WORD))
-    if (w.length > 2) out.add(w);
-  for (const f of m.files ?? []) for (const t of pathTokens(f)) out.add(t);
+  for (const w of recallHaystack(m).split(WORD)) if (w.length > 2) out.add(w);
   return out;
 }
 

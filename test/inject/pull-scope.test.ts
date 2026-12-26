@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
 import { formatLine } from "../../src/core/logfmt/format.ts";
+import { appendMemory } from "../../src/store/files/append.ts";
 import {
   contextualPull,
   PULL_SHIPPED,
@@ -181,6 +182,21 @@ describe("pullScopeFrom", () => {
 });
 
 describe("contextualPull scope behaviour", () => {
+  test("a grep result resolves tied basename hits without displacing the exact argument", async () => {
+    for (const dir of ["web", "api", "docs", "build", ""]) {
+      await appendMemory({
+        type: "learning",
+        scope: "isolated",
+        content: dir || "bare",
+        files: [dir ? `apps/${dir}/index.ts` : "index.ts"],
+      });
+    }
+    const rows = await contextualPull(
+      { tool: "grep", args: { pattern: "index.ts" } },
+      { output: "apps/web/index.ts:1: export" },
+    );
+    expect(rows.slice(0, 2).map((m) => m.content)).toEqual(["bare", "web"]);
+  });
   test("Scenario: a fact keyed to the tool's OUTPUT reaches the model", () => {
     // The whole point of the widening. The path says nothing; only the body the
     // model just read names the failure the memory is about.

@@ -2,9 +2,9 @@
 // AFTER ranking.
 //
 // Skip a candidate whose content-token Jaccard against an already-kept row of
-// the same scope reaches the threshold; the NEWEST copy of a clash takes the
-// slot, because the duplicates in a live store are stale cursors and
-// superseded snapshots. ON by default at 0.8; OPENCODE_MEMORY_DEDUP=0 returns
+// the same scope reaches the threshold. By default the newest
+// copy wins because stale cursors and superseded snapshots can look alike.
+// ON by default at 0.8; OPENCODE_MEMORY_DEDUP=0 returns
 // the plain top-limit slice, byte-identical to no pass. A value below 0.5 or
 // above 1, or one that is not a number, is a misconfiguration and turns the
 // pass off.
@@ -24,7 +24,7 @@
 // rows name two things that both hold, and only the first is a copy. A row
 // whose tokens are wholly contained in its partner names something the partner
 // does not restate, so both are kept and reported as a group; the others still
-// collapse to the newest. OPENCODE_MEMORY_AMBIGUOUS=0 restores the collapse for
+// collapse to one row. OPENCODE_MEMORY_AMBIGUOUS=0 restores the collapse for
 // every class.
 //
 // Threshold guidance: 0.5-0.7 suppresses merely-related rows and forces the
@@ -209,8 +209,8 @@ export interface GroupedWindow {
 /**
  * Keep at most `limit` rows from `ranked`, in ranking order, skipping a row
  * when it is a near-copy (same scope, content-token Jaccard >= `threshold`) of
- * a row already kept. When a clash happens the NEWER row takes the slot —
- * §17: the duplicates are stale snapshots, so recency decides, not rank. Rows
+ * a row already kept. A specific path beats a basename fallback. Otherwise
+ * the newer snapshot wins, including corrections with no file key. Rows
  * under `MIN_CONTENT` content tokens, pairs that disagree on a negation word,
  * and pairs whose numeric literals differ are never suppressed. `threshold <= 0`
  * returns the plain top-`limit` slice, so the flag-off path costs nothing and
@@ -234,6 +234,7 @@ export function dedupeWindowGrouped(
   limit: number,
   threshold: number,
   groupAdditions: boolean = ambiguousEnabled(),
+  filePriority?: ReadonlyMap<Memory, number>,
 ): GroupedWindow {
   if (threshold <= 0 || ranked.length <= 1)
     return { rows: ranked.slice(0, limit), groups: [] };
@@ -259,15 +260,20 @@ export function dedupeWindowGrouped(
     }
     return p;
   };
+  const compare = (a: Memory, b: Memory) => {
+    const left = filePriority?.get(a);
+    const right = filePriority?.get(b);
+    if (left && right && (left === 1 || right === 1) && left !== right)
+      return left - right;
+    return cmpTs(a.ts, b.ts);
+  };
   const kept: number[] = [];
   for (let i = 0; i < ranked.length && kept.length < limit; i++) {
     if (tokensOf(i).size < MIN_CONTENT) {
       kept.push(i);
       continue;
     }
-    // With grouping off this is the pre-grouping rule verbatim: stop at the
-    // FIRST clash and let recency decide, because a rollback flag that changes
-    // which facts survive is not a rollback. With grouping on the scan walks
+    // With grouping off the first clash decides. With grouping on the scan walks
     // every kept row: an additive clash found early in the window can sit next
     // to its own exact copy later in it, and grouping on the first match spends
     // a slot on a duplicate while a distinct row waits outside — the exact loss
@@ -282,8 +288,7 @@ export function dedupeWindowGrouped(
     const beaten: number[] = [];
     // Collapse slots emptied because the candidate took their row's meaning.
     const vacated = new Set<number>();
-    // A kept row the candidate loses to. One loss is enough to keep the
-    // candidate out: the newest copy is the one that rides.
+    // One loss is enough to keep the candidate out.
     let outranked = false;
     for (const pos of kept.keys()) {
       const k = kept[pos]!;
@@ -308,7 +313,7 @@ export function dedupeWindowGrouped(
         break;
       }
       if (collapse < 0) collapse = pos;
-      if (cmpTs(ranked[k]!.ts, ranked[i]!.ts) >= 0) outranked = true;
+      if (compare(ranked[k]!, ranked[i]!) >= 0) outranked = true;
       else beaten.push(pos);
     }
     if (
@@ -319,13 +324,12 @@ export function dedupeWindowGrouped(
     ) {
       kept.push(i);
     } else if (collapse >= 0) {
-      // Decided before any slot changes. A candidate that loses to a newer kept
-      // row does not ride, so it must not overwrite the older row it also
-      // beat: that would drop a row the candidate never outranked.
+      // Decide before any slot changes. A losing candidate must leave
+      // every slot intact, including any other rows it beat.
       // A winner takes the FIRST clashing slot, keeping its rank, and every
       // other slot it won is removed so the scan refills it.
       const rides =
-        !outranked && cmpTs(ranked[i]!.ts, ranked[kept[collapse]!]!.ts) > 0;
+        !outranked && compare(ranked[i]!, ranked[kept[collapse]!]!) > 0;
       if (rides) {
         kept[collapse] = i;
         for (const pos of beaten) {
@@ -333,8 +337,7 @@ export function dedupeWindowGrouped(
         }
       }
     } else if (addition >= 0) {
-      if (cmpTs(ranked[i]!.ts, ranked[kept[addition]!]!.ts) > 0)
-        kept[addition] = i;
+      if (compare(ranked[i]!, ranked[kept[addition]!]!) > 0) kept[addition] = i;
     } else kept.push(i);
     // Removed after the branch: `collapse` and `beaten` are positions inside
     // `kept`, and splicing mid-scan would move them.

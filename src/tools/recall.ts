@@ -17,14 +17,15 @@ import type { Memory } from "../store/model/memory.ts";
 import { RecallArgs, validated } from "./schema.ts";
 import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
-import { fileKeyMatches } from "../recall/score.ts";
+import { matchOrder, fileQuery, fileMatch } from "../recall/file-match.ts";
+import { QUERY_STOPWORDS } from "../recall/score.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
 import { modelFacingRows } from "../recall/select.ts";
 import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
 
 function scoreMemory(m: Memory, q: string): number {
   // Prose uses the injection scorer's indexed fields; file keys use the
-  // normalized fileKeyMatches channel below.
+  // normalized file match below.
   const hay = recallHaystack(m);
   let score = 0;
   for (const w of q.toLowerCase().split(/\s+/).filter(Boolean)) {
@@ -61,20 +62,24 @@ export const register: ToolRegister = (editor, deps) => {
         if (args.scope)
           results = results.filter((m) => m.scope.includes(args.scope!));
         if (args.type) results = results.filter((m) => m.type === args.type);
+        const filePriority = new Map<Memory, number>();
         if (args.query) {
           const gate = gateEnabled();
+          const files = fileQuery(args.query, results);
+          const allowFile = !gate || !QUERY_STOPWORDS.has(files.whole);
           const concepts = gate ? queryConcepts(args.query) : [];
           const aliases = exactAliasMatches(args.query, concepts, results);
-          results = results
+          const hits = results
             .map((m) => {
-              const fileMatch = fileKeyMatches(args.query!, m.files ?? []);
+              const rank = allowFile ? fileMatch(files, m.files).rank : 0;
+              if (rank) filePriority.set(m, rank);
               return {
                 m,
-                fileMatch,
+                rank,
                 score: Math.max(
                   scoreMemory(m, args.query!),
                   aliases.has(m) ? 1 : 0,
-                  fileMatch ? 1 : 0,
+                  rank ? 1 : 0,
                 ),
               };
             })
@@ -83,11 +88,10 @@ export const register: ToolRegister = (editor, deps) => {
                 x.score > 0 &&
                 (!gate ||
                   aliases.has(x.m) ||
-                  x.fileMatch ||
+                  x.rank > 0 ||
                   admitsRow(x.m, concepts)),
-            )
-            .sort((a, b) => b.score - a.score)
-            .map((x) => x.m);
+            );
+          results = hits.sort(matchOrder(files, hits)).map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall
         // events to their session transcripts: rank-1 rows go on to be
@@ -109,7 +113,13 @@ export const register: ToolRegister = (editor, deps) => {
         // AMBIGUOUS line says so; OPENCODE_MEMORY_AMBIGUOUS=0 collapses those too.
         const dedupeAt = dedupeThreshold();
         const grouped = args.query
-          ? dedupeWindowGrouped(results, limit, dedupeAt)
+          ? dedupeWindowGrouped(
+              results,
+              limit,
+              dedupeAt,
+              undefined,
+              filePriority,
+            )
           : { rows: results.slice(-limit), groups: [] };
         const limited = grouped.rows;
         if (!limited.length) return { content: "No matching memories" };

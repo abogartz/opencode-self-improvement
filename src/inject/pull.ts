@@ -239,7 +239,7 @@ export async function contextualPull(
     ? (() => {
         const args = argText(input.args);
         if (!args || args === term) return top;
-        const byArgs = scoreMemories(args, mems, 3, use);
+        const byArgs = scoreMemories(args, mems, 3, use, top);
         const seen = new Set(byArgs.map((m) => m.ts));
         return [...byArgs, ...top.filter((m) => !seen.has(m.ts))].slice(0, 3);
       })()
