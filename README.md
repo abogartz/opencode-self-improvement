@@ -28,6 +28,8 @@ Restart OpenCode. For the desktop app, run `opencode service restart`.
 
 **Check what was saved.** The script list shows what the plugin detected. If it blocked or combined writes, ask the agent to verify the command with `memory_recall`. `npm run test:e2e` runs a different script. For a blocked write, inspect `memory_evidence ev=write_blocked` and read the script before retrying. Confirm any team convention the agent inferred.
 
+In OpenCode, [`/review-memories`](docs/reference/surfaces.md#review-session-memories) proposes up to three project memories with supporting evidence. Keep, edit, or discard them in chat. For manual review alone, set `autoCapture: false` before starting the session. Auto-capture is on by default and can save drafts before you approve or discard them.
+
 ![Ten-second demo: remember, recall, correct, undo](docs/assets/demo.gif)
 *Scripted turns using the real plugin and store with a fake model. Regenerate with `vhs demo.tape`.*
 

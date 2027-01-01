@@ -5,7 +5,11 @@ import {
 import { openCodeCapabilities } from "./capabilities.ts";
 import { parseCaptureOptions } from "./capture-options.ts";
 import { createOpenCodeCapture } from "./capture.ts";
-import { ensureInitCommand, ensureMemoryReportCommand } from "./commands.ts";
+import {
+  ensureCommand,
+  ensureInitCommand,
+  ensureMemoryReportCommand,
+} from "./commands.ts";
 import type { PluginCtx } from "./context.ts";
 import { createOpenCodeHost } from "./host.ts";
 import { createOpenCodeLifecycle } from "./lifecycle.ts";
@@ -34,6 +38,7 @@ export function createOpenCodeMemoryHost(
     async installCommands() {
       await ensureInitCommand();
       await ensureMemoryReportCommand();
+      await ensureCommand("review-memories");
     },
   };
 }

@@ -32,6 +32,20 @@ model. It shows session and store sections in the conversation, plus the
 harness activity breakdown below. In other supported
 harnesses, ask the agent to call `memory_status`.
 
+## Review session memories
+
+Run `/review-memories` in OpenCode to ask the configured model for up to three
+project memories and the evidence for each. Keep, edit, or discard drafts by
+number. The model should show edits for confirmation and submit only approved
+text through `memory_remember`. The usual write checks still apply. A decision
+from a conversation alone may need supporting evidence from the repository.
+
+Approval is an instruction to the model. OpenCode does not enforce it.
+Auto-capture is on by default and can independently save a draft before you
+reply. Discarding a draft in chat does not delete an existing memory. For
+manual review alone, set [`autoCapture: false`](options.md) before starting
+the session.
+
 ## Combined and per-harness activity
 
 In **AUTO-CAPTURE**, the last outcome describes one pass. The row and

@@ -30,7 +30,9 @@ afterEach(() => {
   removeStore(root);
 });
 
-describe("ensureInitCommand", () => {
+describe("OpenCode command installation", () => {
+  const commands = ["repo-init", "memory-report", "review-memories"];
+
   test("concurrent installers claim a new file only once", async () => {
     const results = await Promise.all([
       ensureCommand("repo-init"),
@@ -42,7 +44,7 @@ describe("ensureInitCommand", () => {
   });
 
   test.each(["override", "xdg", "relative", "empty", "unset"])(
-    "installs both commands once in an isolated home (%s)",
+    "installs all commands once in an isolated home (%s)",
     (mode) => {
       const home = join(root, "home");
       const xdg = join(root, "profile");
@@ -74,7 +76,7 @@ describe("ensureInitCommand", () => {
             import { homedir } from "node:os";
             import { ensureCommand } from ${JSON.stringify(new URL("../../src/adapters/opencode/commands.ts", import.meta.url).href)};
             if (homedir() !== process.env.HOME) throw new Error("unexpected home");
-            for (const name of ["repo-init", "memory-report"]) await ensureCommand(name);
+            for (const name of ${JSON.stringify(commands)}) await ensureCommand(name);
           `,
           ],
           cwd: root,
@@ -86,9 +88,7 @@ describe("ensureInitCommand", () => {
       for (const dir of [commandsDirPath, profile, fallback]) {
         if (dir !== target) expect(existsSync(dir)).toBe(false);
       }
-      const files = ["repo-init.md", "memory-report.md"].map((name) =>
-        join(target, name),
-      );
+      const files = commands.map((name) => join(target, `${name}.md`));
       for (const file of files) {
         expect(readFileSync(file, "utf8")).toContain("description:");
         writeFileSync(file, "edited");
@@ -99,7 +99,7 @@ describe("ensureInitCommand", () => {
     },
   );
 
-  test.each(["repo-init", "memory-report"])(
+  test.each(commands)(
     "fresh /%s installation retains its description frontmatter",
     async (name) => {
       const target = await ensureCommand(name);
@@ -121,6 +121,19 @@ describe("ensureInitCommand", () => {
     const target = join(commandsDirPath, "repo-init.md");
     expect(existsSync(target)).toBe(true);
     expect(readFileSync(target, "utf8")).toContain("memory_init");
+  });
+
+  test("installs /review-memories at startup and preserves later edits", async () => {
+    const target = join(commandsDirPath, "review-memories.md");
+    const plugin = await loadPlugin(process.cwd());
+    try {
+      expect(readFileSync(target, "utf8")).toContain("memory_remember");
+      writeFileSync(target, "# edited review\n");
+      expect(await ensureCommand("review-memories")).toBeNull();
+      expect(readFileSync(target, "utf8")).toBe("# edited review\n");
+    } finally {
+      await plugin.cleanup();
+    }
   });
 
   test("does not overwrite an existing command (write-if-missing)", async () => {
