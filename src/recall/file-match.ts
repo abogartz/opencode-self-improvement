@@ -310,6 +310,24 @@ export function copyPriorities(
   return priorities;
 }
 
+// Separate the names in a row from its prose. Anything with a dot or a
+// separator can be a file, including code such as Math.round. `own` lists the
+// requested file's names, which are neither evidence nor a conflict.
+export function splitNames(content: string, own: ReadonlySet<string>) {
+  const names = new Set<string>();
+  const prose: string[] = [];
+  for (const token of content.match(REFERENCE) ?? []) {
+    // Most tokens are plain words, which normalizing would only lower-case.
+    const name = /[@./\\]/.test(token)
+      ? normalize(token).replace(/^@/, "")
+      : token.toLowerCase();
+    if (own.has(name)) continue;
+    if (/[./]/.test(name)) names.add(name);
+    else prose.push(token);
+  }
+  return { names, prose: prose.join(" ") };
+}
+
 export function mentionsQualifiedPath(
   references: Set<string>,
   content: string,

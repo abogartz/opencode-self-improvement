@@ -568,3 +568,218 @@ describe("dedupeWindowGrouped", () => {
     ).toBeGreaterThan(5);
   });
 });
+
+describe("corrections of the requested file's rows", () => {
+  const stem =
+    "invoice totals use the standard regional tax calculation during checkout before final settlement for every customer using helper";
+  const at = (second: number, text: string) =>
+    mem("billing", `${stem} ${text}`, `2026-01-01T00:00:0${second}.000Z`);
+  const exact = at(1, "legacyround");
+  exact.files = ["src/pricing.ts"];
+  const elsewhere = (text: string) => ({
+    ...at(3, text),
+    files: ["other/pricing.ts"],
+  });
+  const permutations = <T>(rows: T[]): T[][] =>
+    rows.length < 2
+      ? [rows]
+      : rows.flatMap((row, i) =>
+          permutations(rows.toSpliced(i, 1)).map((rest) => [row, ...rest]),
+        );
+  const resolve = (
+    ranked: Memory[],
+    unkeyed: Memory[],
+    limit: number,
+    grouping = true,
+  ) =>
+    dedupeWindowGrouped(ranked, limit, 0.8, grouping, new Map([[exact, 3]]), {
+      anchors: new Set([exact]),
+      supported: (m) => unkeyed.includes(m),
+      compatible: () => true,
+    }).rows;
+
+  test("every rank order returns the correction, also when the sibling only resembles the exact row", () => {
+    const plain = at(2, "nightly halfupround");
+    for (const sibling of [
+      elsewhere("nightly siblinground"),
+      elsewhere("weekly regionwide siblinground"),
+    ]) {
+      const similar = sibling.content.includes("nightly");
+      expect(jaccard(contentTokens(plain), contentTokens(sibling)) >= 0.8).toBe(
+        similar,
+      );
+      for (const ranked of permutations([exact, plain, sibling]))
+        for (const limit of [1, 5])
+          for (const grouping of [true, false])
+            expect(resolve(ranked, [plain], limit, grouping)).toEqual([plain]);
+    }
+  });
+
+  test("a correction of a correction wins without resembling the original", () => {
+    const first = at(2, "nightly halfupround");
+    const latest = at(4, "nightly halfupround ledger export");
+    latest.content = latest.content.replace("standard ", "");
+    expect(jaccard(contentTokens(exact), contentTokens(latest))).toBeLessThan(
+      0.8,
+    );
+    const sibling = elsewhere("nightly siblinground");
+    for (const ranked of permutations([exact, first, latest, sibling]))
+      for (const limit of [1, 5])
+        expect(resolve(ranked, [first, latest], limit)).toEqual([latest]);
+  });
+
+  test("the winner takes the best slot and frees the others for distinct rows", () => {
+    const plain = at(2, "halfupround");
+    const sibling = elsewhere("siblinground");
+    const ranked = [sibling, OTHER, exact, PERMIT, plain];
+    expect(resolve(ranked, [plain], 3)).toEqual([plain, OTHER, PERMIT]);
+  });
+
+  test("templated notes differing only in a number need a flat number of reads per row", () => {
+    // Short numbers make half the rows share nearly every token without being
+    // copies. The other half are copies. Count property reads, not time.
+    const work = (count: number) => {
+      let content = 0;
+      let ts = 0;
+      const rows = Array.from({ length: count }, (_, i) => {
+        const store = i % 2 ? 1000 + i : Math.floor(i / 2) % 100;
+        const keyed = i % 4 < 2;
+        const row = mem(
+          "billing",
+          "",
+          new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString(),
+        );
+        const { ts: time } = row;
+        if (keyed) row.files = ["src/pricing.ts"];
+        return Object.defineProperties(row, {
+          content: {
+            get: () => {
+              content++;
+              return `${stem} store ${store} round${i}`;
+            },
+          },
+          ts: {
+            get: () => {
+              ts++;
+              return time;
+            },
+          },
+        });
+      });
+      const anchors = new Set(rows.filter((m) => m.files));
+      dedupeWindowGrouped(
+        rows,
+        5,
+        0.8,
+        true,
+        new Map([...anchors].map((m) => [m, 3])),
+        { anchors, supported: (m) => !m.files, compatible: () => true },
+      );
+      return { content, ts };
+    };
+    const small = work(200);
+    const large = work(800);
+    // Once for the tokens and once for the short chunks.
+    expect(small.content).toBeLessThanOrEqual(2 * 200);
+    expect(large.content).toBeLessThanOrEqual(2 * 800);
+    // Four times the rows. Pairwise lookups would need sixteen times the reads.
+    expect(large.ts).toBeLessThan(small.ts * 8);
+  });
+
+  test("a later correction cannot bring a name into the slot of a second origin", () => {
+    const named = at(1, "shipping.tsx alpha bravo charlie");
+    const plain = at(1, "delta echo foxtrot");
+    named.files = plain.files = ["src/pricing.ts"];
+    const both = at(2, "alpha bravo delta echo");
+    const later = at(3, "shipping.tsx alpha bravo golf");
+    const names = (m: Memory) => m.content.includes("shipping.tsx");
+    for (const ranked of permutations([named, plain, both, later])) {
+      const { rows } = dedupeWindowGrouped(
+        ranked,
+        5,
+        0.75,
+        true,
+        new Map([
+          [named, 3],
+          [plain, 3],
+        ]),
+        {
+          anchors: new Set([named, plain]),
+          supported: (m) => !m.files,
+          compatible: (original, m) => names(original) || !names(m),
+        },
+      );
+      expect(rows).toEqual([both]);
+    }
+  });
+
+  test("a joined correction cannot evict another keyed row that rejects its name", () => {
+    // The correction belongs to `named`. It also resembles `bystander`, which
+    // lost to `newest`, a row the correction does not resemble.
+    const key = (second: number, text: string) => {
+      const m = mem("billing", text, `2026-01-01T00:00:0${second}.000Z`);
+      m.files = ["src/pricing.ts"];
+      return m;
+    };
+    const common = "india juliet kilo lima mike november oscar";
+    const named = key(
+      1,
+      `alpha charlie delta echo foxtrot golf hotel ${common} shipping`,
+    );
+    const newest = key(
+      4,
+      `alpha bravo charlie foxtrot golf hotel ${common} victor whiskey`,
+    );
+    const bystander = key(
+      3,
+      `alpha bravo charlie delta echo foxtrot golf hotel ${common} victor`,
+    );
+    const correction = mem(
+      "billing",
+      "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima november oscar shipping xray",
+      "2026-01-01T00:00:05.000Z",
+    );
+    const keyed = [named, newest, bystander];
+    const names = (m: Memory) => m.content.includes("shipping");
+    const { rows } = dedupeWindowGrouped(
+      [named, newest, bystander],
+      1,
+      0.7,
+      true,
+      new Map(keyed.map((m) => [m, 3])),
+    );
+    const corrected = dedupeWindowGrouped(
+      [named, newest, bystander, correction],
+      1,
+      0.7,
+      true,
+      new Map(keyed.map((m) => [m, 3])),
+      {
+        anchors: new Set(keyed),
+        supported: (m) => m === correction,
+        compatible: (original, m) => names(original) || !names(m),
+      },
+    );
+    expect(rows).toEqual([bystander]);
+    expect(corrected.rows).toEqual([bystander]);
+  });
+
+  test("an unsupported unkeyed row keeps its rank in a narrow window", () => {
+    const plain = at(2, "nightly halfupround");
+    const unsupported = at(3, "nightly latestround");
+    const ranked = [unsupported, plain, exact];
+    expect(resolve(ranked, [plain], 1)).toEqual([unsupported]);
+    expect(resolve(ranked, [plain], 5)).toEqual([plain]);
+  });
+
+  test("an older or rejected unkeyed copy leaves the exact row in place", () => {
+    const older = at(0, "halfupround");
+    const newer = at(2, "halfupround");
+    for (const limit of [1, 5]) {
+      for (const ranked of permutations([exact, older]))
+        expect(resolve(ranked, [older], limit)).toEqual([exact]);
+    }
+    for (const ranked of permutations([exact, newer]))
+      expect(resolve(ranked, [], 5)).toEqual([exact]);
+  });
+});

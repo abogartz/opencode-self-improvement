@@ -3,6 +3,7 @@ import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { formatMemory } from "../inject/format.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
 import { isDisputedSpec } from "../recall/conflicts.ts";
+import { type CorrectionRule, correctionRule } from "../recall/corrections.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
 import {
   copyPriorities,
@@ -69,6 +70,7 @@ export const register: ToolRegister = (editor, deps) => {
           results = results.filter((m) => m.scope.includes(args.scope!));
         if (args.type) results = results.filter((m) => m.type === args.type);
         let filePriority: ReadonlyMap<Memory, number> | undefined;
+        let corrections: CorrectionRule | undefined;
         if (args.query) {
           const gate = gateEnabled();
           const files = fileQuery(args.query, results);
@@ -118,8 +120,10 @@ export const register: ToolRegister = (editor, deps) => {
               );
             });
           hits.sort(matchOrder(files, hits));
-          if (allowFile) preferExactNames(hits, fileContext(args.query).long);
+          const queryContext = fileContext(args.query);
+          if (allowFile) preferExactNames(hits, queryContext.long);
           filePriority = copyPriorities(references, hits);
+          corrections = correctionRule(files, queryContext, hits);
           results = hits.map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall
@@ -148,6 +152,7 @@ export const register: ToolRegister = (editor, deps) => {
               dedupeAt,
               undefined,
               filePriority,
+              corrections,
             )
           : { rows: results.slice(-limit), groups: [] };
         const limited = grouped.rows;

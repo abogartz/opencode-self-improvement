@@ -189,6 +189,7 @@ export function fileContext(term: string, concepts = queryConcepts(term)) {
     return rest;
   }
   return {
+    concepts,
     outside,
     long: (token: string) => outside(token).length + 1 >= LONG_QUERY_TOKENS,
   };
